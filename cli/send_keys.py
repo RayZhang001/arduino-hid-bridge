@@ -1,26 +1,40 @@
 #!/usr/bin/env python3
 """
 Send keyboard commands to the ATmega32U4 Pro Micro HID bridge over CH340E UART.
-Automatically routes through hid_daemon.py if running, or opens the COM port directly.
+Automatically routes through hid_daemon if running, or opens the COM port directly.
 """
 
-import argparse
 import json
-import sys
+import logging
 import time
 import urllib.request
 from pathlib import Path
+from typing import Annotated
 
-try:
-    import serial
-    import serial.tools.list_ports
-except ImportError:
-    print("pyserial is required. Install it with: pip install pyserial", file=sys.stderr)
-    sys.exit(1)
+import serial
+import serial.tools.list_ports
+import typer
+from rich.console import Console
+from rich.logging import RichHandler
+from rich.table import Table
 
 BAUD_RATE = 115200
 MAX_TEXT_CHUNK = 200
 DEFAULT_DAEMON_URL = "http://127.0.0.1:8766"
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(message)s",
+    handlers=[RichHandler(rich_tracebacks=True, show_path=False)],
+)
+logger = logging.getLogger("hid-send")
+console = Console()
+
+cli = typer.Typer(
+    add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    help="Send keystrokes to the Pro Micro HID bridge via CH340E serial.",
+)
 
 
 def find_ch340_port() -> str | None:
@@ -45,7 +59,7 @@ def daemon_is_running(daemon_url: str) -> bool:
 
 
 def post_daemon(daemon_url: str, payload: dict) -> dict:
-    payload = {**payload, "source": "agent"}
+    payload = {**payload, "source": "cli"}
     req = urllib.request.Request(
         f"{daemon_url}/cmd",
         data=json.dumps(payload).encode("utf-8"),
@@ -77,92 +91,115 @@ def send_text(ser: serial.Serial, text: str) -> None:
             raise RuntimeError(f"MCU returned {resp!r} for TEXT chunk")
 
 
-def run_via_daemon(args, daemon_url: str) -> int:
-    if args.ping:
-        res = post_daemon(daemon_url, {"raw": "PING"})
-        resp = (res.get("responses") or [""])[0]
-        print(resp or "NO_RESPONSE")
-        return 0 if resp == "PONG" else 2
-
-    if args.text is not None:
-        post_daemon(daemon_url, {"text": args.text, "enter": args.enter})
-
-    if args.key:
-        post_daemon(daemon_url, {"keys": args.key})
-
-    if args.file is not None:
-        lines = args.file.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            post_daemon(daemon_url, {"text": line, "enter": True})
-            time.sleep(args.line_delay)
-
-    return 0
+def print_ports() -> None:
+    table = Table(title="Serial Ports")
+    table.add_column("Port", style="cyan")
+    table.add_column("Description")
+    table.add_column("Hardware ID", style="dim")
+    for p in serial.tools.list_ports.comports():
+        table.add_row(p.device, p.description or "-", p.hwid or "-")
+    console.print(table)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Send keystrokes to the Pro Micro HID bridge via CH340E serial."
-    )
-    parser.add_argument("--port", help="COM port (e.g. COM9). Auto-detects CH340 if omitted.")
-    parser.add_argument("--daemon-url", default=DEFAULT_DAEMON_URL, help="hid_daemon URL (default: http://127.0.0.1:8766).")
-    parser.add_argument("--direct", action="store_true", help="Bypass hid_daemon even if running.")
-    parser.add_argument("--list-ports", action="store_true", help="List available serial ports and exit.")
-    parser.add_argument("--ping", action="store_true", help="Send PING and expect PONG.")
-    parser.add_argument("--text", help="Text string to type.")
-    parser.add_argument("--enter", action="store_true", help="Press ENTER after --text.")
-    parser.add_argument("--key", action="append", default=[], help="Special key/combo (e.g. ENTER, CTRL_C, TAB).")
-    parser.add_argument("--file", type=Path, help="Text/script file to type line by line (presses ENTER per line).")
-    parser.add_argument("--line-delay", type=float, default=0.15, help="Seconds to wait between lines in --file mode.")
-    args = parser.parse_args()
+@cli.command()
+def send(
+    port: Annotated[
+        str | None, typer.Option("--port", help="COM port (e.g. COM9). Auto-detects CH340 if omitted.")
+    ] = None,
+    daemon_url: Annotated[
+        str, typer.Option("--daemon-url", help="hid_daemon URL.")
+    ] = DEFAULT_DAEMON_URL,
+    direct: Annotated[
+        bool, typer.Option("--direct", help="Bypass hid_daemon even if running.")
+    ] = False,
+    list_ports: Annotated[
+        bool, typer.Option("--list-ports", help="List available serial ports and exit.")
+    ] = False,
+    ping: Annotated[
+        bool, typer.Option("--ping", help="Send PING and expect PONG.")
+    ] = False,
+    text: Annotated[
+        str | None, typer.Option("--text", help="Text string to type.")
+    ] = None,
+    enter: Annotated[
+        bool, typer.Option("--enter", help="Press ENTER after --text.")
+    ] = False,
+    key: Annotated[
+        list[str] | None, typer.Option("--key", help="Special key/combo (e.g. ENTER, CTRL_C, TAB).")
+    ] = None,
+    file: Annotated[
+        Path | None, typer.Option("--file", help="Text/script file to type line by line.")
+    ] = None,
+    line_delay: Annotated[
+        float, typer.Option("--line-delay", help="Seconds to wait between lines in --file mode.")
+    ] = 0.15,
+) -> None:
+    keys = key or []
 
-    if args.list_ports:
-        for p in serial.tools.list_ports.comports():
-            print(f"{p.device}\t{p.description}\t{p.hwid}")
-        return 0
+    if list_ports:
+        print_ports()
+        raise typer.Exit()
 
-    if not args.direct and daemon_is_running(args.daemon_url):
-        return run_via_daemon(args, args.daemon_url)
+    if not direct and daemon_is_running(daemon_url):
+        if ping:
+            res = post_daemon(daemon_url, {"raw": "PING"})
+            resp = (res.get("responses") or [""])[0]
+            console.print(resp or "NO_RESPONSE")
+            if resp != "PONG":
+                raise typer.Exit(code=2)
+            return
 
-    port = args.port or find_ch340_port()
-    if not port:
-        print("Could not auto-detect serial port. Use --list-ports and pass --port COMx.", file=sys.stderr)
-        return 1
+        if text is not None:
+            post_daemon(daemon_url, {"text": text, "enter": enter})
 
-    with serial.Serial(port, BAUD_RATE, timeout=0.5) as ser:
+        if keys:
+            post_daemon(daemon_url, {"keys": keys})
+
+        if file is not None:
+            for line in file.read_text(encoding="utf-8").splitlines():
+                post_daemon(daemon_url, {"text": line, "enter": True})
+                time.sleep(line_delay)
+        return
+
+    resolved_port = port or find_ch340_port()
+    if not resolved_port:
+        logger.error("Could not auto-detect serial port. Use --list-ports and pass --port COMx.")
+        raise typer.Exit(code=1)
+
+    with serial.Serial(resolved_port, BAUD_RATE, timeout=0.5) as ser:
         ser.reset_input_buffer()
 
-        if args.ping:
+        if ping:
             resp = send_cmd(ser, "PING")
-            print(resp or "NO_RESPONSE")
-            return 0 if resp == "PONG" else 2
+            console.print(resp or "NO_RESPONSE")
+            if resp != "PONG":
+                raise typer.Exit(code=2)
+            return
 
-        if args.text is not None:
-            send_text(ser, args.text)
-            if args.enter:
+        if text is not None:
+            send_text(ser, text)
+            if enter:
                 resp = send_cmd(ser, "KEY:ENTER")
                 if resp and resp != "OK":
-                    print(resp, file=sys.stderr)
-                    return 2
+                    logger.error("MCU error: %s", resp)
+                    raise typer.Exit(code=2)
 
-        for key in args.key:
-            resp = send_cmd(ser, f"KEY:{key.upper()}")
+        for k in keys:
+            resp = send_cmd(ser, f"KEY:{k.upper()}")
             if resp and resp != "OK":
-                print(resp, file=sys.stderr)
-                return 2
+                logger.error("MCU error: %s", resp)
+                raise typer.Exit(code=2)
 
-        if args.file is not None:
-            lines = args.file.read_text(encoding="utf-8").splitlines()
-            for line in lines:
+        if file is not None:
+            for line in file.read_text(encoding="utf-8").splitlines():
                 if line:
                     send_text(ser, line)
                 resp = send_cmd(ser, "KEY:ENTER")
                 if resp and resp != "OK":
-                    print(resp, file=sys.stderr)
-                    return 2
-                time.sleep(args.line_delay)
-
-    return 0
+                    logger.error("MCU error: %s", resp)
+                    raise typer.Exit(code=2)
+                time.sleep(line_delay)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    cli()

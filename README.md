@@ -39,43 +39,43 @@ flowchart LR
 
 ## 4. Python CLI Usage (on This Laptop)
 
-Install dependency if needed:
+Install dependencies via `uv`:
 ```powershell
-pip install pyserial
+uv sync
 ```
 
 List ports / test connection (`PING` -> `PONG` if `TX1`→`RXD` is wired):
 ```powershell
-python cli/send_keys.py --list-ports
-python cli/send_keys.py --ping
+uv run hid-send --list-ports
+uv run hid-send --ping
 ```
 
 Type a command and press Enter:
 ```powershell
-python cli/send_keys.py --text "bcdedit /enum" --enter
+uv run hid-send --text "bcdedit /enum" --enter
 ```
 
 Send special keys / combos (`ENTER`, `TAB`, `ESC`, `BACKSPACE`, `UP`, `DOWN`, `CTRL_C`, `CTRL_ALT_DEL`, etc.):
 ```powershell
-python cli/send_keys.py --key CTRL_C
-python cli/send_keys.py --key ENTER
+uv run hid-send --key CTRL_C
+uv run hid-send --key ENTER
 ```
 
 Type a multi-line script file line by line:
 ```powershell
-python cli/send_keys.py --file my_commands.txt
+uv run hid-send --file my_commands.txt
 ```
 
 ## 5. Shared Live Session (Concurrent CLI + Interactive Typing)
 
-To avoid COM port conflicts when using `live_console.py` and `send_keys.py` at the same time:
+To avoid COM port conflicts when using `hid-live` and `hid-send` at the same time:
 
-1. Start the shared serial daemon in one terminal:
+1. Start the shared FastAPI serial daemon in one terminal:
    ```powershell
-   python cli/hid_daemon.py
+   uv run hid-daemon
    ```
 2. Start the live interactive console in a second terminal (press `Ctrl+]` to exit):
    ```powershell
-   python cli/live_console.py
+   uv run hid-live
    ```
-3. `send_keys.py` automatically detects `hid_daemon.py` on `http://127.0.0.1:8766` and routes commands through it (streaming them to `live_console.py`) without closing the serial port.
+3. `hid-send` automatically detects `hid-daemon` on `http://127.0.0.1:8766` and routes commands through it (streaming them to `hid-live`) without closing the serial port.

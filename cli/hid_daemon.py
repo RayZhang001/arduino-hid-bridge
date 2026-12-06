@@ -1,25 +1,41 @@
 #!/usr/bin/env python3
 """
-Local HTTP daemon that holds the CH340E serial port open so interactive
-sessions (live_console.py) and CLI calls (send_keys.py) can run concurrently
-without COM port conflicts, streaming external commands via /events.
+FastAPI serial daemon that holds the CH340E port open so interactive sessions
+(live_console.py) and CLI calls (send_keys.py) can run concurrently without
+COM port conflicts, streaming external commands via /events.
 """
 
-import argparse
-import json
-import sys
+import asyncio
+import logging
 import threading
 import time
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from typing import Annotated
 
 import serial
 import serial.tools.list_ports
+import typer
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel
+from rich.logging import RichHandler
 
 BAUD_RATE = 115200
 MAX_TEXT_CHUNK = 200
-DEFAULT_PORT = 8766
+DEFAULT_HTTP_PORT = 8766
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(message)s",
+    handlers=[RichHandler(rich_tracebacks=True, show_path=False)],
+)
+logger = logging.getLogger("hid-daemon")
+
+cli = typer.Typer(
+    add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    help="Shared FastAPI serial daemon for the Arduino HID bridge.",
+)
 
 
 def find_ch340_port() -> str | None:
@@ -38,14 +54,13 @@ class EventLog:
     """Thread-safe ring buffer of recent keystroke events."""
 
     def __init__(self, maxlen: int = 500) -> None:
-        self._lock = threading.Lock()
-        self._cond = threading.Condition(self._lock)
+        self._cond = threading.Condition()
         self._events: deque[dict] = deque(maxlen=maxlen)
         self._seq = 0
 
     @property
     def latest_seq(self) -> int:
-        with self._lock:
+        with self._cond:
             return self._seq
 
     def append(self, source: str, message: str) -> None:
@@ -97,113 +112,95 @@ class SerialBridge:
             self._ser.close()
 
 
-def format_event_message(data: dict) -> str:
+class CommandRequest(BaseModel):
+    raw: str | None = None
+    text: str | None = None
+    enter: bool = False
+    key: str | None = None
+    keys: list[str] = []
+    source: str = "cli"
+
+
+def format_event_message(req: CommandRequest) -> str:
     parts: list[str] = []
-    if "raw" in data:
-        parts.append(str(data["raw"]))
-    if "text" in data and data["text"] is not None:
-        text_part = str(data["text"])
-        if data.get("enter"):
-            text_part += " [ENTER]"
+    if req.raw is not None:
+        parts.append(req.raw)
+    if req.text is not None:
+        text_part = req.text + (" [ENTER]" if req.enter else "")
         parts.append(text_part)
-    for key in data.get("keys", []):
-        parts.append(f"[{str(key).upper()}]")
-    if "key" in data and data["key"]:
-        parts.append(f"[{str(data['key']).upper()}]")
+    for key in req.keys:
+        parts.append(f"[{key.upper()}]")
+    if req.key:
+        parts.append(f"[{req.key.upper()}]")
     return " ".join(parts)
 
 
-def make_handler(bridge: SerialBridge, events: EventLog):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args) -> None:
-            return
+def create_app(bridge: SerialBridge, events: EventLog) -> FastAPI:
+    app = FastAPI(title="Arduino HID Bridge Daemon", version="0.2.0")
 
-        def _send_json(self, code: int, payload: dict) -> None:
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    @app.get("/health")
+    def health() -> dict:
+        return {"ok": True, "port": bridge.port, "latest_seq": events.latest_seq}
 
-        def do_GET(self) -> None:
-            parsed = urlparse(self.path)
-            if parsed.path == "/health":
-                self._send_json(200, {"ok": True, "port": bridge.port, "latest_seq": events.latest_seq})
-                return
-            if parsed.path == "/events":
-                qs = parse_qs(parsed.query)
-                since = int(qs.get("since", ["0"])[0])
-                wait_s = min(5.0, max(0.0, float(qs.get("wait", ["0.5"])[0])))
-                latest, items = events.since(since, wait_s=wait_s)
-                self._send_json(200, {"ok": True, "latest_seq": latest, "events": items})
-                return
-            self._send_json(404, {"ok": False, "error": "Not found"})
+    @app.get("/events")
+    async def get_events(
+        since: int = Query(0, ge=0),
+        wait: float = Query(0.5, ge=0.0, le=5.0),
+    ) -> dict:
+        latest, items = await asyncio.to_thread(events.since, since, wait)
+        return {"ok": True, "latest_seq": latest, "events": items}
 
-        def do_POST(self) -> None:
-            if self.path != "/cmd":
-                self._send_json(404, {"ok": False, "error": "Not found"})
-                return
+    @app.post("/cmd")
+    def post_cmd(req: CommandRequest) -> dict:
+        try:
+            responses: list[str] = []
+            if req.raw is not None:
+                responses.append(bridge.send_raw(req.raw))
+            if req.text is not None:
+                responses.extend(bridge.send_text(req.text))
+                if req.enter:
+                    responses.append(bridge.send_raw("KEY:ENTER"))
+            for key in req.keys:
+                responses.append(bridge.send_raw(f"KEY:{key.upper()}"))
+            if req.key:
+                responses.append(bridge.send_raw(f"KEY:{req.key.upper()}"))
 
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length)
-            try:
-                data = json.loads(raw.decode("utf-8"))
-            except Exception as exc:
-                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
-                return
+            msg = format_event_message(req)
+            if msg:
+                events.append(req.source, msg)
+                if req.source != "live":
+                    logger.info("[%s] %s", req.source.upper(), msg)
 
-            source = str(data.get("source") or "agent")
-            try:
-                responses: list[str] = []
-                if "raw" in data:
-                    responses.append(bridge.send_raw(str(data["raw"])))
-                if "text" in data and data["text"] is not None:
-                    responses.extend(bridge.send_text(str(data["text"])))
-                    if data.get("enter"):
-                        responses.append(bridge.send_raw("KEY:ENTER"))
-                for key in data.get("keys", []):
-                    responses.append(bridge.send_raw(f"KEY:{str(key).upper()}"))
-                if "key" in data and data["key"]:
-                    responses.append(bridge.send_raw(f"KEY:{str(data['key']).upper()}"))
+            return {"ok": True, "responses": responses}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
 
-                msg = format_event_message(data)
-                if msg:
-                    events.append(source, msg)
-                    if source != "live":
-                        print(f"[{source.upper()}] {msg}", flush=True)
-
-                self._send_json(200, {"ok": True, "responses": responses})
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc)})
-
-    return Handler
+    return app
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Shared serial daemon for Pro Micro HID bridge.")
-    parser.add_argument("--port", help="COM port (auto-detects CH340 if omitted).")
-    parser.add_argument("--http-port", type=int, default=DEFAULT_PORT, help=f"HTTP port (default: {DEFAULT_PORT}).")
-    args = parser.parse_args()
-
-    com_port = args.port or find_ch340_port()
+@cli.command()
+def run(
+    port: Annotated[
+        str | None, typer.Option("--port", help="COM port (auto-detects CH340 if omitted).")
+    ] = None,
+    http_port: Annotated[
+        int, typer.Option("--http-port", help="Local HTTP port.")
+    ] = DEFAULT_HTTP_PORT,
+) -> None:
+    com_port = port or find_ch340_port()
     if not com_port:
-        print("Could not auto-detect CH340 COM port. Pass --port COMx.", file=sys.stderr)
-        return 1
+        logger.error("Could not auto-detect CH340 COM port. Pass --port COMx.")
+        raise typer.Exit(code=1)
 
     bridge = SerialBridge(com_port)
     events = EventLog()
-    server = ThreadingHTTPServer(("127.0.0.1", args.http_port), make_handler(bridge, events))
-    print(f"HID daemon listening on http://127.0.0.1:{args.http_port} -> {com_port} (Ctrl+C to stop)")
+    app = create_app(bridge, events)
+    logger.info("HID daemon listening on http://127.0.0.1:%d -> %s", http_port, com_port)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        uvicorn.run(app, host="127.0.0.1", port=http_port, log_level="warning")
     finally:
-        server.shutdown()
         bridge.close()
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    cli()

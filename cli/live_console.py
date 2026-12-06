@@ -4,15 +4,34 @@ Interactive live keyboard console that forwards keystrokes to the target PC
 via hid_daemon.py and streams external CLI commands in real time.
 """
 
-import argparse
 import json
+import logging
 import msvcrt
 import sys
 import threading
 import time
 import urllib.request
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.logging import RichHandler
 
 DEFAULT_URL = "http://127.0.0.1:8766"
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(message)s",
+    handlers=[RichHandler(rich_tracebacks=True, show_path=False)],
+)
+logger = logging.getLogger("hid-live")
+console = Console()
+
+cli = typer.Typer(
+    add_completion=False,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    help="Live interactive keyboard forwarder via hid_daemon.",
+)
 
 EXTENDED_KEY_MAP = {
     "H": "UP",
@@ -50,7 +69,9 @@ def check_daemon(base_url: str) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def stream_agent_events(base_url: str, start_seq: int, stop_event: threading.Event, io_lock: threading.Lock) -> None:
+def stream_external_events(
+    base_url: str, start_seq: int, stop_event: threading.Event, io_lock: threading.Lock
+) -> None:
     seq = start_seq
     while not stop_event.is_set():
         try:
@@ -61,33 +82,33 @@ def stream_agent_events(base_url: str, start_seq: int, stop_event: threading.Eve
                 seq = max(seq, int(ev["seq"]))
                 if ev.get("source") != "live":
                     with io_lock:
-                        sys.stdout.write(f"\n[AGENT] {ev['message']}\n")
-                        sys.stdout.flush()
+                        console.print(f"\n[cyan][{ev.get('source', 'CLI').upper()}][/cyan] {ev['message']}")
         except Exception:
             time.sleep(0.3)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Live interactive keyboard forwarder via hid_daemon.")
-    parser.add_argument("--url", default=DEFAULT_URL, help=f"Daemon URL (default: {DEFAULT_URL}).")
-    args = parser.parse_args()
-
+@cli.command()
+def live(
+    url: Annotated[
+        str, typer.Option("--url", help="hid_daemon base URL.")
+    ] = DEFAULT_URL,
+) -> None:
     try:
-        health = check_daemon(args.url)
+        health = check_daemon(url)
     except Exception as exc:
-        print(f"Cannot reach hid_daemon at {args.url} ({exc}). Start hid_daemon.py first.", file=sys.stderr)
-        return 1
+        logger.error("Cannot reach hid_daemon at %s (%s). Start hid-daemon first.", url, exc)
+        raise typer.Exit(code=1)
 
-    print(f"Connected to hid_daemon ({args.url} -> {health.get('port')}).")
-    print("Live key forwarding active. Agent commands will stream here as [AGENT] ...")
-    print("Arrows/Enter/Tab/Esc/Backspace/Ctrl+C are sent to target PC. Press Ctrl+] to exit.\n")
+    console.print(f"[green]Connected[/green] to hid_daemon ({url} -> {health.get('port')}).")
+    console.print("Live key forwarding active. External commands stream here automatically.")
+    console.print("Arrows/Enter/Tab/Esc/Backspace/Ctrl+C forwarded. Press [bold]Ctrl+][/bold] to exit.\n")
 
     io_lock = threading.Lock()
     stop_event = threading.Event()
     start_seq = int(health.get("latest_seq", 0))
     t = threading.Thread(
-        target=stream_agent_events,
-        args=(args.url, start_seq, stop_event, io_lock),
+        target=stream_external_events,
+        args=(url, start_seq, stop_event, io_lock),
         daemon=True,
     )
     t.start()
@@ -96,58 +117,54 @@ def main() -> int:
         while True:
             ch = msvcrt.getwch()
 
-            # Ctrl+] (0x1d) exits cleanly
-            if ch == "\x1d":
+            if ch == "\x1d":  # Ctrl+]
                 with io_lock:
-                    print("\nExiting live console.")
+                    console.print("\n[yellow]Exiting live console.[/yellow]")
                 break
 
-            # Extended key prefix (arrows, F-keys, Home/End/Del)
             if ch in ("\x00", "\xe0"):
                 code = msvcrt.getwch()
                 key_name = EXTENDED_KEY_MAP.get(code)
                 if key_name:
-                    post_cmd(args.url, {"key": key_name})
+                    post_cmd(url, {"key": key_name})
                     with io_lock:
                         sys.stdout.write(f"[{key_name}]")
                         sys.stdout.flush()
                 continue
 
             if ch == "\r":
-                post_cmd(args.url, {"key": "ENTER"})
+                post_cmd(url, {"key": "ENTER"})
                 with io_lock:
                     sys.stdout.write("\n")
                     sys.stdout.flush()
             elif ch == "\t":
-                post_cmd(args.url, {"key": "TAB"})
+                post_cmd(url, {"key": "TAB"})
                 with io_lock:
                     sys.stdout.write("[TAB]")
                     sys.stdout.flush()
             elif ch == "\x1b":
-                post_cmd(args.url, {"key": "ESC"})
+                post_cmd(url, {"key": "ESC"})
                 with io_lock:
                     sys.stdout.write("[ESC]")
                     sys.stdout.flush()
             elif ch == "\x08":
-                post_cmd(args.url, {"key": "BACKSPACE"})
+                post_cmd(url, {"key": "BACKSPACE"})
                 with io_lock:
                     sys.stdout.write("\b \b")
                     sys.stdout.flush()
             elif ch == "\x03":
-                post_cmd(args.url, {"key": "CTRL_C"})
+                post_cmd(url, {"key": "CTRL_C"})
                 with io_lock:
                     sys.stdout.write("[CTRL_C]\n")
                     sys.stdout.flush()
             elif ch >= " ":
-                post_cmd(args.url, {"text": ch})
+                post_cmd(url, {"text": ch})
                 with io_lock:
                     sys.stdout.write(ch)
                     sys.stdout.flush()
     finally:
         stop_event.set()
 
-    return 0
-
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    cli()
