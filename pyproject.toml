@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
-hid-daemon = "cli.hid_daemon:cli"
+hid-bridge = "cli.hid_bridge:cli"
 hid-live = "cli.live_console:cli"
 hid-send = "cli.send_keys:cli"
 

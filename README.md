@@ -1,13 +1,13 @@
 # Arduino HID Bridge (ATmega32U4 + CH340E)
 
-Serial-to-USB HID bridge that turns an ATmega32U4 Pro Micro + CH340E USB-to-TTL adapter into a hardware USB keyboard controlled over UART from another PC, with a shared local daemon so interactive typing (`live_console.py`) and scripted CLI calls (`send_keys.py`) can run concurrently.
+Serial-to-USB HID bridge that turns an ATmega32U4 Pro Micro + CH340E USB-to-TTL adapter into a hardware USB keyboard controlled over UART from another PC, with a shared `hid-bridge` server so interactive typing (`hid-bridge --live` or `hid-live`) and scripted CLI calls (`hid-send`) can run concurrently.
 
 ## 1. Architecture & Wiring
 
 ```mermaid
 flowchart LR
-    LC["live_console.py"] -->|"HTTP /cmd"| HD["hid_daemon.py"]
-    SK["send_keys.py"] -->|"HTTP /cmd"| HD
+    LC["hid-live"] -->|"HTTP /cmd"| HD["hid-bridge"]
+    SK["hid-send"] -->|"HTTP /cmd"| HD
     HD -->|"USB-A (COMx) 115200"| CH["CH340E USB-TTL (5V)"]
     CH <-->|"TXD-RX1, RXD-TX1, GND"| PM["Pro Micro (ATmega32U4)"]
     PM -->|"USB-A to USB-C (HID)"| TGT["Target PC (BIOS / WinRE / OS)"]
@@ -68,14 +68,21 @@ uv run hid-send --file my_commands.txt
 
 ## 5. Shared Live Session (Concurrent CLI + Interactive Typing)
 
-To avoid COM port conflicts when using `hid-live` and `hid-send` at the same time:
+To avoid COM port conflicts when using interactive typing and `hid-send` at the same time:
 
-1. Start the shared FastAPI serial daemon in one terminal:
+**Single-terminal mode (recommended):**
+```powershell
+uv run hid-bridge --live
+```
+*(Press `Ctrl+]` to exit; external `hid-send` commands stream into the same terminal.)*
+
+**Two-terminal mode:**
+1. Start the shared FastAPI serial bridge in one terminal:
    ```powershell
-   uv run hid-daemon
+   uv run hid-bridge
    ```
 2. Start the live interactive console in a second terminal (press `Ctrl+]` to exit):
    ```powershell
    uv run hid-live
    ```
-3. `hid-send` automatically detects `hid-daemon` on `http://127.0.0.1:8766` and routes commands through it (streaming them to `hid-live`) without closing the serial port.
+3. `hid-send` automatically detects `hid-bridge` on `http://127.0.0.1:8766` and routes commands through it without closing the serial port.

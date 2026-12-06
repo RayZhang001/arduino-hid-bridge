@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Send keyboard commands to the ATmega32U4 Pro Micro HID bridge over CH340E UART.
-Automatically routes through hid_daemon if running, or opens the COM port directly.
+Automatically routes through hid-bridge if running, or opens the COM port directly.
 """
 
 import json
@@ -107,10 +107,10 @@ def send(
         str | None, typer.Option("--port", help="COM port (e.g. COM9). Auto-detects CH340 if omitted.")
     ] = None,
     daemon_url: Annotated[
-        str, typer.Option("--daemon-url", help="hid_daemon URL.")
+        str, typer.Option("--daemon-url", help="hid-bridge URL.")
     ] = DEFAULT_DAEMON_URL,
     direct: Annotated[
-        bool, typer.Option("--direct", help="Bypass hid_daemon even if running.")
+        bool, typer.Option("--direct", help="Bypass hid-bridge even if running.")
     ] = False,
     list_ports: Annotated[
         bool, typer.Option("--list-ports", help="List available serial ports and exit.")

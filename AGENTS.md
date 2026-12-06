@@ -14,7 +14,7 @@
 
 ## Gotchas & Constraints
 - **Use `uv`**, not `pip`.
-- **Shared serial daemon:** If `hid-daemon` is running on `http://127.0.0.1:8766`, `hid-send` routes through it automatically (and streams commands to `hid-live`). Never open the CH340E COM port directly while `hid-daemon` is running.
+- **Shared serial bridge:** If `hid-bridge` (or `hid-bridge --live`) is running on `http://127.0.0.1:8766`, `hid-send` routes through it automatically (and streams commands to the live console). Never open the CH340E COM port directly while `hid-bridge` is running.
 - **Target focus:** Keystrokes go to whatever window/screen is focused on the target PC—verify target state before sending `ENTER` or destructive commands.
 - **Line buffer limit:** Firmware `cmdBuffer` is 512 bytes; `hid-send` chunks `TEXT:` automatically (200 chars/chunk).
 - **Windows-only live console:** `cli/live_console.py` (`hid-live`) currently uses `msvcrt` (Windows).

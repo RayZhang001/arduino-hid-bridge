@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-FastAPI serial daemon that holds the CH340E port open so interactive sessions
-(live_console.py) and CLI calls (send_keys.py) can run concurrently without
-COM port conflicts, streaming external commands via /events.
+FastAPI serial bridge that holds the CH340E port open so interactive sessions
+and CLI calls (hid-send) can run concurrently without COM port conflicts.
 """
 
 import asyncio
@@ -18,7 +17,10 @@ import typer
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
+from rich.console import Console
 from rich.logging import RichHandler
+
+from cli.live_console import run_live_key_loop
 
 BAUD_RATE = 115200
 MAX_TEXT_CHUNK = 200
@@ -29,12 +31,13 @@ logging.basicConfig(
     format="%(message)s",
     handlers=[RichHandler(rich_tracebacks=True, show_path=False)],
 )
-logger = logging.getLogger("hid-daemon")
+logger = logging.getLogger("hid-bridge")
+console = Console()
 
 cli = typer.Typer(
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
-    help="Shared FastAPI serial daemon for the Arduino HID bridge.",
+    help="Shared FastAPI serial bridge for the Arduino HID bridge.",
 )
 
 
@@ -77,6 +80,15 @@ class EventLog:
             return self._seq, items
 
 
+class CommandRequest(BaseModel):
+    raw: str | None = None
+    text: str | None = None
+    enter: bool = False
+    key: str | None = None
+    keys: list[str] = []
+    source: str = "cli"
+
+
 class SerialBridge:
     """Thread-safe wrapper around the CH340E serial port."""
 
@@ -107,18 +119,23 @@ class SerialBridge:
                 raise RuntimeError(f"MCU returned {resp!r} for TEXT chunk")
         return responses
 
+    def execute(self, req: CommandRequest) -> list[str]:
+        responses: list[str] = []
+        if req.raw is not None:
+            responses.append(self.send_raw(req.raw))
+        if req.text is not None:
+            responses.extend(self.send_text(req.text))
+            if req.enter:
+                responses.append(self.send_raw("KEY:ENTER"))
+        for key in req.keys:
+            responses.append(self.send_raw(f"KEY:{key.upper()}"))
+        if req.key:
+            responses.append(self.send_raw(f"KEY:{req.key.upper()}"))
+        return responses
+
     def close(self) -> None:
         with self._lock:
             self._ser.close()
-
-
-class CommandRequest(BaseModel):
-    raw: str | None = None
-    text: str | None = None
-    enter: bool = False
-    key: str | None = None
-    keys: list[str] = []
-    source: str = "cli"
 
 
 def format_event_message(req: CommandRequest) -> str:
@@ -126,8 +143,7 @@ def format_event_message(req: CommandRequest) -> str:
     if req.raw is not None:
         parts.append(req.raw)
     if req.text is not None:
-        text_part = req.text + (" [ENTER]" if req.enter else "")
-        parts.append(text_part)
+        parts.append(req.text + (" [ENTER]" if req.enter else ""))
     for key in req.keys:
         parts.append(f"[{key.upper()}]")
     if req.key:
@@ -135,7 +151,30 @@ def format_event_message(req: CommandRequest) -> str:
     return " ".join(parts)
 
 
-def create_app(bridge: SerialBridge, events: EventLog) -> FastAPI:
+def dispatch_command(
+    bridge: SerialBridge,
+    events: EventLog,
+    req: CommandRequest,
+    io_lock: threading.Lock | None = None,
+) -> list[str]:
+    responses = bridge.execute(req)
+    msg = format_event_message(req)
+    if msg:
+        events.append(req.source, msg)
+        if req.source != "live":
+            if io_lock is not None:
+                with io_lock:
+                    console.print(f"\n[cyan][{req.source.upper()}][/cyan] {msg}")
+            else:
+                logger.info("[%s] %s", req.source.upper(), msg)
+    return responses
+
+
+def create_app(
+    bridge: SerialBridge,
+    events: EventLog,
+    io_lock: threading.Lock | None = None,
+) -> FastAPI:
     app = FastAPI(title="Arduino HID Bridge Daemon", version="0.2.0")
 
     @app.get("/health")
@@ -153,24 +192,7 @@ def create_app(bridge: SerialBridge, events: EventLog) -> FastAPI:
     @app.post("/cmd")
     def post_cmd(req: CommandRequest) -> dict:
         try:
-            responses: list[str] = []
-            if req.raw is not None:
-                responses.append(bridge.send_raw(req.raw))
-            if req.text is not None:
-                responses.extend(bridge.send_text(req.text))
-                if req.enter:
-                    responses.append(bridge.send_raw("KEY:ENTER"))
-            for key in req.keys:
-                responses.append(bridge.send_raw(f"KEY:{key.upper()}"))
-            if req.key:
-                responses.append(bridge.send_raw(f"KEY:{req.key.upper()}"))
-
-            msg = format_event_message(req)
-            if msg:
-                events.append(req.source, msg)
-                if req.source != "live":
-                    logger.info("[%s] %s", req.source.upper(), msg)
-
+            responses = dispatch_command(bridge, events, req, io_lock=io_lock)
             return {"ok": True, "responses": responses}
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
@@ -186,6 +208,9 @@ def run(
     http_port: Annotated[
         int, typer.Option("--http-port", help="Local HTTP port.")
     ] = DEFAULT_HTTP_PORT,
+    live: Annotated[
+        bool, typer.Option("--live", "-l", help="Run interactive live key forwarding in this terminal.")
+    ] = False,
 ) -> None:
     com_port = port or find_ch340_port()
     if not com_port:
@@ -194,11 +219,28 @@ def run(
 
     bridge = SerialBridge(com_port)
     events = EventLog()
-    app = create_app(bridge, events)
-    logger.info("HID daemon listening on http://127.0.0.1:%d -> %s", http_port, com_port)
+    io_lock = threading.Lock() if live else None
+    app = create_app(bridge, events, io_lock=io_lock)
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=http_port, log_level="warning")
+    )
+
+    logger.info("HID bridge listening on http://127.0.0.1:%d -> %s", http_port, com_port)
     try:
-        uvicorn.run(app, host="127.0.0.1", port=http_port, log_level="warning")
+        if live:
+            threading.Thread(target=server.run, daemon=True).start()
+            run_live_key_loop(
+                lambda payload: dispatch_command(
+                    bridge, events, CommandRequest(**payload, source="live"), io_lock=io_lock
+                ),
+                io_lock,
+            )
+        else:
+            server.run()
+    except KeyboardInterrupt:
+        pass
     finally:
+        server.should_exit = True
         bridge.close()
 
 
