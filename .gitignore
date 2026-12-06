@@ -1,0 +1,6 @@
+tools/
+__pycache__/
+*.py[cod]
+*.jpg
+*.jpeg
+*.png
