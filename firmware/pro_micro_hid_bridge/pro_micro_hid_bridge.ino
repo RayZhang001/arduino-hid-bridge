@@ -314,6 +314,68 @@ bool handleKeyCommand(const char* name) {
   return false;
 }
 
+int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+bool parseHexByte(const char* p, uint8_t* out) {
+  int hi = hexNibble(p[0]);
+  int lo = hexNibble(p[1]);
+  if (hi < 0 || lo < 0) {
+    return false;
+  }
+  *out = (uint8_t)((hi << 4) | lo);
+  return true;
+}
+
+// Sends a raw 8-byte USB HID Boot keyboard report: MM[:K0,K1,...] (hex bytes).
+bool handleReportCommand(const char* spec) {
+  if (spec == nullptr || strlen(spec) < 2) {
+    return false;
+  }
+  KeyReport report = {0, 0, {0, 0, 0, 0, 0, 0}};
+  if (!parseHexByte(spec, &report.modifiers)) {
+    return false;
+  }
+  const char* cursor = spec + 2;
+  if (*cursor == '\0') {
+    HID().SendReport(2, &report, sizeof(KeyReport));
+    return true;
+  }
+  if (*cursor != ':') {
+    return false;
+  }
+  cursor++;
+  if (*cursor == '\0') {
+    HID().SendReport(2, &report, sizeof(KeyReport));
+    return true;
+  }
+  size_t count = 0;
+  while (true) {
+    if (count >= 6 || strlen(cursor) < 2) {
+      return false;
+    }
+    uint8_t usage = 0;
+    if (!parseHexByte(cursor, &usage) || usage > 0x73) {
+      return false;
+    }
+    report.keys[count++] = usage;
+    cursor += 2;
+    if (*cursor == '\0') {
+      break;
+    }
+    if (*cursor != ',') {
+      return false;
+    }
+    cursor++;
+  }
+  HID().SendReport(2, &report, sizeof(KeyReport));
+  return true;
+}
+
 void processLine(char* line) {
   if (line[0] == '\0') {
     return;
@@ -357,6 +419,15 @@ void processLine(char* line) {
       Serial1.println("OK");
     } else {
       Serial1.println("ERR:INVALID_COMBO");
+    }
+    return;
+  }
+
+  if (strncmp(line, "REPORT:", 7) == 0) {
+    if (handleReportCommand(line + 7)) {
+      Serial1.println("OK");
+    } else {
+      Serial1.println("ERR:INVALID_ARG");
     }
     return;
   }
