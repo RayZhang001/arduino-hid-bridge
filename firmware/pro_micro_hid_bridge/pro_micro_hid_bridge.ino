@@ -25,6 +25,34 @@ struct ComboAlias {
   char spec[20];
 };
 
+struct ConsumerEntry {
+  char name[16];
+  uint16_t usage;
+};
+
+static const uint8_t _consumerReportDescriptor[] PROGMEM = {
+    0x05, 0x0C,        // USAGE_PAGE (Consumer Devices)
+    0x09, 0x01,        // USAGE (Consumer Control)
+    0xA1, 0x01,        // COLLECTION (Application)
+    0x85, 0x03,        //   REPORT_ID (3)
+    0x15, 0x00,        //   LOGICAL_MINIMUM (0)
+    0x26, 0xFF, 0x03,  //   LOGICAL_MAXIMUM (0x03FF)
+    0x19, 0x00,        //   USAGE_MINIMUM (0)
+    0x2A, 0xFF, 0x03,  //   USAGE_MAXIMUM (0x03FF)
+    0x75, 0x10,        //   REPORT_SIZE (16)
+    0x95, 0x01,        //   REPORT_COUNT (1)
+    0x81, 0x00,        //   INPUT (Data,Ary,Abs)
+    0xC0,              // END_COLLECTION
+};
+
+// Registers Report ID 3 before main() attaches USB so Windows enumerates Consumer Control.
+struct ConsumerHidRegistrar {
+  ConsumerHidRegistrar() {
+    static HIDSubDescriptor node(_consumerReportDescriptor, sizeof(_consumerReportDescriptor));
+    HID().AppendDescriptor(&node);
+  }
+} consumerHidRegistrar;
+
 static const KeyEntry SINGLE_KEYS[] PROGMEM = {
     {"ENTER", KEY_RETURN},
     {"RETURN", KEY_RETURN},
@@ -112,6 +140,34 @@ static const ComboAlias PRESET_COMBOS[] PROGMEM = {
     {"CTRL_ALT_DEL", "CTRL+ALT+DEL"},
     {"CTRL_SHIFT_ESC", "CTRL+SHIFT+ESC"},
     {"CTRL_SHIFT_ENTER", "CTRL+SHIFT+ENTER"},
+};
+
+static const ConsumerEntry CONSUMER_KEYS[] PROGMEM = {
+    {"MUTE", 0x00E2},
+    {"VOL_MUTE", 0x00E2},
+    {"VOL_UP", 0x00E9},
+    {"VOLUME_UP", 0x00E9},
+    {"VOL_DOWN", 0x00EA},
+    {"VOLUME_DOWN", 0x00EA},
+    {"PLAY_PAUSE", 0x00CD},
+    {"PLAY", 0x00CD},
+    {"STOP", 0x00B7},
+    {"NEXT", 0x00B5},
+    {"NEXT_TRACK", 0x00B5},
+    {"PREV", 0x00B6},
+    {"PREV_TRACK", 0x00B6},
+    {"FFWD", 0x00B3},
+    {"REWIND", 0x00B4},
+    {"CALC", 0x0192},
+    {"CALCULATOR", 0x0192},
+    {"MAIL", 0x018A},
+    {"BROWSER_HOME", 0x0223},
+    {"BROWSER_BACK", 0x0224},
+    {"BROWSER_FORWARD", 0x0225},
+    {"BROWSER_REFRESH", 0x0227},
+    {"BROWSER_SEARCH", 0x0221},
+    {"BRIGHTNESS_UP", 0x006F},
+    {"BRIGHTNESS_DOWN", 0x0070},
 };
 
 char cmdBuffer[MAX_LINE_LEN];
@@ -298,22 +354,6 @@ bool handleComboSpec(char* spec) {
   return true;
 }
 
-bool handleKeyCommand(const char* name) {
-  uint8_t keyCode = lookupTableKeyP(SINGLE_KEYS, sizeof(SINGLE_KEYS) / sizeof(SINGLE_KEYS[0]), name);
-  if (keyCode != 0) {
-    tapKey(keyCode);
-    return true;
-  }
-  for (size_t i = 0; i < sizeof(PRESET_COMBOS) / sizeof(PRESET_COMBOS[0]); i++) {
-    if (strcasecmp_P(name, PRESET_COMBOS[i].name) == 0) {
-      char specBuf[sizeof(PRESET_COMBOS[0].spec)];
-      strcpy_P(specBuf, PRESET_COMBOS[i].spec);
-      return handleComboSpec(specBuf);
-    }
-  }
-  return false;
-}
-
 int hexNibble(char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -329,6 +369,70 @@ bool parseHexByte(const char* p, uint8_t* out) {
   }
   *out = (uint8_t)((hi << 4) | lo);
   return true;
+}
+
+void sendConsumerReport(uint16_t usage) {
+  uint8_t buf[2] = {(uint8_t)(usage & 0xFF), (uint8_t)((usage >> 8) & 0xFF)};
+  HID().SendReport(3, buf, sizeof(buf));
+}
+
+bool parseConsumerUsage(const char* name, uint16_t* outUsage) {
+  if (name == nullptr || name[0] == '\0') {
+    return false;
+  }
+  for (size_t i = 0; i < sizeof(CONSUMER_KEYS) / sizeof(CONSUMER_KEYS[0]); i++) {
+    if (strcasecmp_P(name, CONSUMER_KEYS[i].name) == 0) {
+      *outUsage = pgm_read_word(&CONSUMER_KEYS[i].usage);
+      return true;
+    }
+  }
+  if (strncmp(name, "0x", 2) == 0 || strncmp(name, "0X", 2) == 0) {
+    const char* p = name + 2;
+    if (*p == '\0' || strlen(p) > 4) {
+      return false;
+    }
+    uint16_t val = 0;
+    for (; *p != '\0'; p++) {
+      int nib = hexNibble(*p);
+      if (nib < 0) {
+        return false;
+      }
+      val = (uint16_t)((val << 4) | nib);
+    }
+    if (val > 0x03FF) {
+      return false;
+    }
+    *outUsage = val;
+    return true;
+  }
+  return false;
+}
+
+bool handleMediaCommand(const char* name) {
+  uint16_t usage = 0;
+  if (!parseConsumerUsage(name, &usage) || usage == 0) {
+    return false;
+  }
+  sendConsumerReport(usage);
+  delay(20);
+  sendConsumerReport(0);
+  return true;
+}
+
+bool handleKeyCommand(const char* name) {
+  uint8_t keyCode = lookupTableKeyP(SINGLE_KEYS, sizeof(SINGLE_KEYS) / sizeof(SINGLE_KEYS[0]), name);
+  if (keyCode != 0) {
+    tapKey(keyCode);
+    return true;
+  }
+  for (size_t i = 0; i < sizeof(PRESET_COMBOS) / sizeof(PRESET_COMBOS[0]); i++) {
+    if (strcasecmp_P(name, PRESET_COMBOS[i].name) == 0) {
+      char specBuf[sizeof(PRESET_COMBOS[0].spec)];
+      strcpy_P(specBuf, PRESET_COMBOS[i].spec);
+      return handleComboSpec(specBuf);
+    }
+  }
+  return handleMediaCommand(name);
 }
 
 // Sends a raw 8-byte USB HID Boot keyboard report: MM[:K0,K1,...] (hex bytes).
@@ -373,6 +477,23 @@ bool handleReportCommand(const char* spec) {
     cursor++;
   }
   HID().SendReport(2, &report, sizeof(KeyReport));
+  return true;
+}
+
+bool handleConsumerReportCommand(const char* spec) {
+  if (spec == nullptr || strlen(spec) != 4) {
+    return false;
+  }
+  uint8_t hi = 0;
+  uint8_t lo = 0;
+  if (!parseHexByte(spec, &hi) || !parseHexByte(spec + 2, &lo)) {
+    return false;
+  }
+  uint16_t usage = (uint16_t)(((uint16_t)hi << 8) | lo);
+  if (usage > 0x03FF) {
+    return false;
+  }
+  sendConsumerReport(usage);
   return true;
 }
 
@@ -425,6 +546,24 @@ void processLine(char* line) {
 
   if (strncmp(line, "REPORT:", 7) == 0) {
     if (handleReportCommand(line + 7)) {
+      Serial1.println("OK");
+    } else {
+      Serial1.println("ERR:INVALID_ARG");
+    }
+    return;
+  }
+
+  if (strncmp(line, "MEDIA:", 6) == 0) {
+    if (handleMediaCommand(line + 6)) {
+      Serial1.println("OK");
+    } else {
+      Serial1.println("ERR:UNKNOWN_KEY");
+    }
+    return;
+  }
+
+  if (strncmp(line, "CREPORT:", 8) == 0) {
+    if (handleConsumerReportCommand(line + 8)) {
       Serial1.println("OK");
     } else {
       Serial1.println("ERR:INVALID_ARG");
