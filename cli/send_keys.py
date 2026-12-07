@@ -7,20 +7,24 @@ Automatically routes through hid-bridge if running, or opens the COM port direct
 import json
 import logging
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Annotated
 
-import serial
 import serial.tools.list_ports
 import typer
 from rich.console import Console
 from rich.logging import RichHandler
 from rich.table import Table
 
-BAUD_RATE = 115200
-MAX_TEXT_CHUNK = 200
-DEFAULT_DAEMON_URL = "http://127.0.0.1:8766"
+from cli.protocol import (
+    DEFAULT_DAEMON_URL,
+    ProtocolError,
+    SerialBridge,
+    estimate_http_timeout_s,
+    find_ch340_port,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,19 +39,6 @@ cli = typer.Typer(
     context_settings={"help_option_names": ["-h", "--help"]},
     help="Send keystrokes to the Pro Micro HID bridge via CH340E serial.",
 )
-
-
-def find_ch340_port() -> str | None:
-    """Auto-detect a CH340/USB-Serial COM port."""
-    ports = list(serial.tools.list_ports.comports())
-    for p in ports:
-        desc = (p.description or "").lower()
-        hwid = (p.hwid or "").lower()
-        if "ch340" in desc or "ch341" in desc or "1a86:7523" in hwid or "1a86:5523" in hwid:
-            return p.device
-    if len(ports) == 1:
-        return ports[0].device
-    return None
 
 
 def daemon_is_running(daemon_url: str) -> bool:
@@ -66,29 +57,18 @@ def post_daemon(daemon_url: str, payload: dict) -> dict:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def send_cmd(ser: serial.Serial, cmd: str, timeout_s: float = 5.0) -> str:
-    """Send one newline-terminated command and wait for a single-line response."""
-    ser.write((cmd + "\n").encode("utf-8"))
-    ser.flush()
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        line = ser.readline().decode("utf-8", errors="replace").strip()
-        if line:
-            return line
-    return ""
-
-
-def send_text(ser: serial.Serial, text: str) -> None:
-    """Send text in safe chunks so the 512-byte MCU buffer never overflows."""
-    for i in range(0, len(text), MAX_TEXT_CHUNK):
-        chunk = text[i : i + MAX_TEXT_CHUNK]
-        resp = send_cmd(ser, f"TEXT:{chunk}", timeout_s=10.0)
-        if resp and resp != "OK":
-            raise RuntimeError(f"MCU returned {resp!r} for TEXT chunk")
+    timeout_s = estimate_http_timeout_s(payload)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        detail = body
+        try:
+            detail = json.loads(body).get("detail", body)
+        except Exception:
+            pass
+        raise ProtocolError(f"Daemon HTTP {exc.code}: {detail}") from exc
 
 
 def print_ports() -> None:
@@ -140,9 +120,26 @@ def send(
         print_ports()
         raise typer.Exit()
 
-    if not direct and daemon_is_running(daemon_url):
+    bridge: SerialBridge | None = None
+    use_daemon = not direct and daemon_is_running(daemon_url)
+
+    def _dispatch(payload: dict) -> dict:
+        nonlocal bridge
+        if use_daemon:
+            return post_daemon(daemon_url, payload)
+        if bridge is None:
+            resolved_port = port or find_ch340_port()
+            if not resolved_port:
+                logger.error(
+                    "Could not auto-detect serial port. Use --list-ports and pass --port COMx."
+                )
+                raise typer.Exit(code=1)
+            bridge = SerialBridge(resolved_port)
+        return {"ok": True, "responses": bridge.execute(payload)}
+
+    try:
         if ping:
-            res = post_daemon(daemon_url, {"raw": "PING"})
+            res = _dispatch({"raw": "PING"})
             resp = (res.get("responses") or [""])[0]
             console.print(resp or "NO_RESPONSE")
             if resp != "PONG":
@@ -150,55 +147,21 @@ def send(
             return
 
         if text is not None:
-            post_daemon(daemon_url, {"text": text, "enter": enter})
+            _dispatch({"text": text, "enter": enter})
 
         if keys:
-            post_daemon(daemon_url, {"keys": keys})
+            _dispatch({"keys": keys})
 
         if file is not None:
             for line in file.read_text(encoding="utf-8").splitlines():
-                post_daemon(daemon_url, {"text": line, "enter": True})
+                _dispatch({"text": line, "enter": True})
                 time.sleep(line_delay)
-        return
-
-    resolved_port = port or find_ch340_port()
-    if not resolved_port:
-        logger.error("Could not auto-detect serial port. Use --list-ports and pass --port COMx.")
-        raise typer.Exit(code=1)
-
-    with serial.Serial(resolved_port, BAUD_RATE, timeout=0.5) as ser:
-        ser.reset_input_buffer()
-
-        if ping:
-            resp = send_cmd(ser, "PING")
-            console.print(resp or "NO_RESPONSE")
-            if resp != "PONG":
-                raise typer.Exit(code=2)
-            return
-
-        if text is not None:
-            send_text(ser, text)
-            if enter:
-                resp = send_cmd(ser, "KEY:ENTER")
-                if resp and resp != "OK":
-                    logger.error("MCU error: %s", resp)
-                    raise typer.Exit(code=2)
-
-        for k in keys:
-            resp = send_cmd(ser, f"KEY:{k.upper()}")
-            if resp and resp != "OK":
-                logger.error("MCU error: %s", resp)
-                raise typer.Exit(code=2)
-
-        if file is not None:
-            for line in file.read_text(encoding="utf-8").splitlines():
-                if line:
-                    send_text(ser, line)
-                resp = send_cmd(ser, "KEY:ENTER")
-                if resp and resp != "OK":
-                    logger.error("MCU error: %s", resp)
-                    raise typer.Exit(code=2)
-                time.sleep(line_delay)
+    except (ProtocolError, ValueError) as exc:
+        logger.error("MCU/bridge error: %s", exc)
+        raise typer.Exit(code=2)
+    finally:
+        if bridge is not None:
+            bridge.close()
 
 
 if __name__ == "__main__":

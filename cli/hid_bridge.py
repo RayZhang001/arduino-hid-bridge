@@ -7,12 +7,9 @@ and CLI calls (hid-send) can run concurrently without COM port conflicts.
 import asyncio
 import logging
 import threading
-import time
 from collections import deque
 from typing import Annotated
 
-import serial
-import serial.tools.list_ports
 import typer
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
@@ -21,10 +18,7 @@ from rich.console import Console
 from rich.logging import RichHandler
 
 from cli.live_console import run_live_key_loop
-
-BAUD_RATE = 115200
-MAX_TEXT_CHUNK = 200
-DEFAULT_HTTP_PORT = 8766
+from cli.protocol import DEFAULT_HTTP_PORT, ProtocolError, SerialBridge, find_ch340_port
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,18 +33,6 @@ cli = typer.Typer(
     context_settings={"help_option_names": ["-h", "--help"]},
     help="Shared FastAPI serial bridge for the Arduino HID bridge.",
 )
-
-
-def find_ch340_port() -> str | None:
-    ports = list(serial.tools.list_ports.comports())
-    for p in ports:
-        desc = (p.description or "").lower()
-        hwid = (p.hwid or "").lower()
-        if "ch340" in desc or "ch341" in desc or "1a86:7523" in hwid or "1a86:5523" in hwid:
-            return p.device
-    if len(ports) == 1:
-        return ports[0].device
-    return None
 
 
 class EventLog:
@@ -83,63 +65,21 @@ class EventLog:
 class CommandRequest(BaseModel):
     raw: str | None = None
     text: str | None = None
+    b64: bool = False
     enter: bool = False
     key: str | None = None
     keys: list[str] = []
+    combo: str | None = None
+    combos: list[str] = []
+    delay_ms: int | None = None
+    char_delay_ms: int | None = None
     source: str = "cli"
-
-
-class SerialBridge:
-    """Thread-safe wrapper around the CH340E serial port."""
-
-    def __init__(self, port: str, baud: int = BAUD_RATE) -> None:
-        self.port = port
-        self._lock = threading.Lock()
-        self._ser = serial.Serial(port, baud, timeout=0.5)
-        self._ser.reset_input_buffer()
-
-    def send_raw(self, cmd: str, timeout_s: float = 5.0) -> str:
-        with self._lock:
-            self._ser.write((cmd + "\n").encode("utf-8"))
-            self._ser.flush()
-            deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:
-                line = self._ser.readline().decode("utf-8", errors="replace").strip()
-                if line:
-                    return line
-            return ""
-
-    def send_text(self, text: str) -> list[str]:
-        responses = []
-        for i in range(0, len(text), MAX_TEXT_CHUNK):
-            chunk = text[i : i + MAX_TEXT_CHUNK]
-            resp = self.send_raw(f"TEXT:{chunk}", timeout_s=10.0)
-            responses.append(resp)
-            if resp and resp != "OK":
-                raise RuntimeError(f"MCU returned {resp!r} for TEXT chunk")
-        return responses
-
-    def execute(self, req: CommandRequest) -> list[str]:
-        responses: list[str] = []
-        if req.raw is not None:
-            responses.append(self.send_raw(req.raw))
-        if req.text is not None:
-            responses.extend(self.send_text(req.text))
-            if req.enter:
-                responses.append(self.send_raw("KEY:ENTER"))
-        for key in req.keys:
-            responses.append(self.send_raw(f"KEY:{key.upper()}"))
-        if req.key:
-            responses.append(self.send_raw(f"KEY:{req.key.upper()}"))
-        return responses
-
-    def close(self) -> None:
-        with self._lock:
-            self._ser.close()
 
 
 def format_event_message(req: CommandRequest) -> str:
     parts: list[str] = []
+    if req.char_delay_ms is not None:
+        parts.append(f"[CHAR_DELAY:{req.char_delay_ms}ms]")
     if req.raw is not None:
         parts.append(req.raw)
     if req.text is not None:
@@ -148,6 +88,12 @@ def format_event_message(req: CommandRequest) -> str:
         parts.append(f"[{key.upper()}]")
     if req.key:
         parts.append(f"[{req.key.upper()}]")
+    for combo in req.combos:
+        parts.append(f"[COMBO:{combo}]")
+    if req.combo:
+        parts.append(f"[COMBO:{req.combo}]")
+    if req.delay_ms is not None:
+        parts.append(f"[DELAY:{req.delay_ms}ms]")
     return " ".join(parts)
 
 
@@ -157,7 +103,7 @@ def dispatch_command(
     req: CommandRequest,
     io_lock: threading.Lock | None = None,
 ) -> list[str]:
-    responses = bridge.execute(req)
+    responses = bridge.execute(req.model_dump())
     msg = format_event_message(req)
     if msg:
         events.append(req.source, msg)
@@ -194,6 +140,10 @@ def create_app(
         try:
             responses = dispatch_command(bridge, events, req, io_lock=io_lock)
             return {"ok": True, "responses": responses}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except ProtocolError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
