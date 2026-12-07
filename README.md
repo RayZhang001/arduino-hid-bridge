@@ -88,7 +88,7 @@ To avoid COM port conflicts when using interactive typing and `hid-send` at the 
 ```powershell
 uv run hid-bridge --live
 ```
-*(Press `Ctrl+]` to exit; external `hid-send` commands stream into the same terminal. Physical `Win`, `Win+<key>`, and `PrintScreen` keys are intercepted while focused so they forward cleanly without triggering the local Start Menu or Snipping Tool.)*
+*(Uses a universal `WH_KEYBOARD_LL` scan-code hook while focused so every key and combo — letters, `Win`, `Win+<key>`, `PrintScreen`, `Alt+Tab`, `F1`–`F24`, arrows, Numpad — forwards cleanly without triggering local shortcuts or echoing locally. Press `Ctrl+]` or click away to return control; external `hid-send` commands stream into the same terminal.)*
 
 **Two-terminal mode:**
 1. Start the shared FastAPI serial bridge in one terminal *(press `Ctrl+C`, `Ctrl+]`, or `q` to stop)*:
@@ -111,6 +111,7 @@ uv run hid-bridge --live
 - `B64:<base64>` -> `OK` or `ERR:INVALID_B64`
 - `KEY:<name>` -> `OK` or `ERR:UNKNOWN_KEY`
 - `COMBO:<mod>+<key>` -> `OK` or `ERR:INVALID_COMBO`
+- `REPORT:<mod_hex>[:<k0_hex>,...]` -> `OK` or `ERR:INVALID_ARG` (raw 8-byte USB HID Boot keyboard report used by `--live` / `hid-live` when supported, with automatic fallback to `TEXT:`/`KEY:`/`COMBO:` on older firmware)
 - `DELAY:<0..10000>` / `CHAR_DELAY:<0..500>` -> `OK` or `ERR:INVALID_ARG`
 - Lines exceeding 511 bytes return `ERR:LINE_TOO_LONG` without executing truncated commands.
 

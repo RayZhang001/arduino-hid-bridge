@@ -73,6 +73,7 @@ class EventLog:
 
 class CommandRequest(BaseModel):
     raw: str | None = None
+    report: str | None = None
     text: str | None = None
     b64: bool = False
     enter: bool = False
@@ -91,6 +92,8 @@ def format_event_message(req: CommandRequest) -> str:
         parts.append(f"[CHAR_DELAY:{req.char_delay_ms}ms]")
     if req.raw is not None:
         parts.append(req.raw)
+    if req.report is not None:
+        parts.append(f"[REPORT:{req.report}]")
     if req.text is not None:
         parts.append(req.text + (" [ENTER]" if req.enter else ""))
     for key in req.keys:

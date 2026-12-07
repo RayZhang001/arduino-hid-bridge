@@ -161,6 +161,28 @@ def format_combo_command(combo: str) -> str:
     return f"COMBO:{cleaned}"
 
 
+def format_report_command(report: str) -> str:
+    """Validate and format MM[:K0,K1,...] raw USB HID Boot keyboard report."""
+    cleaned = report.strip()
+    if not cleaned or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError(f"Invalid report spec: {report!r}")
+    mod_part, sep, keys_part = cleaned.partition(":")
+    if len(mod_part) != 2:
+        raise ValueError(f"Invalid report modifier byte: {report!r}")
+    int(mod_part, 16)
+    if sep and keys_part:
+        codes = keys_part.split(",")
+        if len(codes) > 6:
+            raise ValueError(f"HID Boot report allows at most 6 keys, got {len(codes)}")
+        for code in codes:
+            if len(code) != 2:
+                raise ValueError(f"Invalid HID usage byte {code!r} in {report!r}")
+            val = int(code, 16)
+            if val > 0x73:
+                raise ValueError(f"HID usage 0x{val:02X} out of range (<= 0x73)")
+    return f"REPORT:{cleaned.upper()}"
+
+
 def estimate_http_timeout_s(payload: dict[str, Any]) -> float:
     """Estimate a safe HTTP timeout for /cmd based on text chunks, keys, and delays."""
     total_s = 10.0
@@ -238,6 +260,10 @@ class SerialBridge:
         if raw is not None:
             timeout_s = 15.0 if str(raw).startswith("DELAY:") else 5.0
             responses.append(self.send_raw(str(raw), timeout_s=timeout_s, expected_ack=None))
+
+        report = payload.get("report")
+        if report is not None:
+            responses.append(self.send_raw(format_report_command(str(report)), expected_ack="OK"))
 
         text = payload.get("text")
         if text is not None:

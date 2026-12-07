@@ -20,6 +20,7 @@ from cli.protocol import (
     ensure_no_local_loopback,
     estimate_http_timeout_s,
     format_combo_command,
+    format_report_command,
     send_raw_line,
 )
 
@@ -124,6 +125,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(format_combo_command("WIN+r"), "COMBO:WIN+r")
         with self.assertRaises(ValueError):
             format_combo_command("CTRL++c")
+
+    def test_format_report_command_validation(self) -> None:
+        self.assertEqual(format_report_command("00"), "REPORT:00")
+        self.assertEqual(format_report_command("08:15,04"), "REPORT:08:15,04")
+        with self.assertRaises(ValueError):
+            format_report_command("0")
+        with self.assertRaises(ValueError):
+            format_report_command("00:04,05,06,07,08,09,0A")
+        with self.assertRaises(ValueError):
+            format_report_command("00:80")
 
     def test_estimate_http_timeout_scales_with_chunks_and_delays(self) -> None:
         small = estimate_http_timeout_s({"text": "hi"})
@@ -247,38 +258,51 @@ class CliAndDaemonTests(unittest.TestCase):
         self.assertEqual(res_bridge.exit_code, 2)
         self.assertEqual(res_live.exit_code, 2)
 
-    def test_win_key_state_forwards_win_and_win_combos(self) -> None:
-        state = live_console.WinKeyState()
+    def test_universal_live_key_state_report_and_fallback(self) -> None:
+        # Raw HID report mode covers modifiers, combos, PrtSc, Pause, Menu, repeats, focus loss, Ctrl+]
+        raw = live_console.LiveKeyState(supports_report=True)
+        self.assertEqual(raw.process(0x5B, 0x5B, True, True, False, True).payload, {"report": "08"})
+        self.assertEqual(raw.process(0x52, 0x13, False, True, False, True).payload, {"report": "08:15"})
+        # Key repeat does not spam duplicate UART reports
+        self.assertIsNone(raw.process(0x52, 0x13, False, True, False, True).payload)
+        self.assertEqual(raw.process(0x52, 0x13, False, False, False, True).payload, {"report": "08"})
+        self.assertEqual(raw.process(0x5B, 0x5B, True, False, False, True).payload, {"report": "00"})
 
-        # Standalone LWIN tap while focused: suppress locally and emit {"key": "WIN"} on release
-        self.assertEqual(state.process(0x5B, True, False, True), (True, None))
-        self.assertEqual(state.process(0x5B, False, False, True), (True, {"key": "WIN"}))
+        # PrintScreen, Pause, Menu all pass universally via HID usage IDs
+        self.assertEqual(raw.process(0x2C, 0x37, True, True, False, True).payload, {"report": "00:46"})
+        self.assertEqual(raw.process(0x2C, 0x37, True, False, False, True).payload, {"report": "00"})
+        self.assertEqual(raw.process(0x13, 0x45, False, True, False, True).payload, {"report": "00:48"})
+        self.assertEqual(raw.process(0x13, 0x45, False, False, False, True).payload, {"report": "00"})
+        self.assertEqual(raw.process(0x5D, 0x5D, True, True, False, True).payload, {"report": "00:65"})
+        self.assertEqual(raw.process(0x5D, 0x5D, True, False, False, True).payload, {"report": "00"})
 
-        # RWIN + r combo: emit WIN+r combo, suppress 'r' up/down, and do not emit standalone RWIN
-        self.assertEqual(state.process(0x5C, True, False, True), (True, None))
-        self.assertEqual(state.process(0x52, True, False, True), (True, {"combo": "RWIN+r"}))
-        self.assertEqual(state.process(0x52, False, False, True), (True, None))
-        self.assertEqual(state.process(0x5C, False, False, True), (True, None))
+        # Ctrl+] exits cleanly and clears modifiers
+        raw.process(0xA2, 0x1D, False, True, False, True)
+        exit_step = raw.process(0xDD, 0x1B, False, True, False, True)
+        self.assertTrue(exit_step.exit_requested)
+        self.assertEqual(exit_step.payload, {"report": "00"})
 
-        # LWIN + SHIFT + F4 combo
-        self.assertEqual(state.process(0x5B, True, False, True), (True, None))
-        self.assertEqual(state.process(0xA0, True, False, True), (False, None))
-        self.assertEqual(state.process(0x73, True, False, True), (True, {"combo": "WIN+SHIFT+F4"}))
-        self.assertEqual(state.process(0x73, False, False, True), (True, None))
-        self.assertEqual(state.process(0xA0, False, False, True), (False, None))
-        self.assertEqual(state.process(0x5B, False, False, True), (True, None))
+        # Legacy fallback mode works identically on existing firmware
+        legacy = live_console.LiveKeyState(supports_report=False)
+        self.assertEqual(legacy.process(0x5B, 0x5B, True, True, False, True).payload, None)
+        self.assertEqual(legacy.process(0x5B, 0x5B, True, False, False, True).payload, {"key": "WIN"})
+        self.assertEqual(legacy.process(0x5B, 0x5B, True, True, False, True).payload, None)
+        self.assertEqual(
+            legacy.process(0x52, 0x13, False, True, False, True).payload, {"combo": "WIN+r"}
+        )
+        self.assertEqual(legacy.process(0x5B, 0x5B, True, False, False, True).payload, None)
+        self.assertEqual(
+            legacy.process(0x2C, 0x37, True, True, False, True).payload, {"key": "PRINTSCREEN"}
+        )
+        self.assertEqual(legacy.process(0xA4, 0x38, False, True, False, True).payload, None)
+        self.assertEqual(
+            legacy.process(0x73, 0x3E, False, True, False, True).payload, {"combo": "ALT+F4"}
+        )
+        legacy.process(0xA4, 0x38, False, False, False, True)
 
-        # Unfocused or injected keys are never suppressed or forwarded
-        self.assertEqual(state.process(0x5B, True, True, True), (False, None))
-        self.assertEqual(state.process(0x5B, True, False, False), (False, None))
-
-        # Standalone PrintScreen and Alt+PrintScreen while focused
-        self.assertEqual(state.process(0x2C, True, False, True), (True, {"key": "PRINTSCREEN"}))
-        self.assertEqual(state.process(0x2C, False, False, True), (True, None))
-        self.assertEqual(state.process(0xA4, True, False, True), (False, None))
-        self.assertEqual(state.process(0x2C, True, False, True), (True, {"combo": "ALT+PRINTSCREEN"}))
-        self.assertEqual(state.process(0x2C, False, False, True), (True, None))
-        self.assertEqual(state.process(0xA4, False, False, True), (False, None))
+        # Injected or unfocused events never leak
+        self.assertFalse(legacy.process(0x5B, 0x5B, True, True, True, True).suppress)
+        self.assertFalse(raw.process(0x41, 0x1E, False, True, False, False).suppress)
 
 
 if __name__ == "__main__":
