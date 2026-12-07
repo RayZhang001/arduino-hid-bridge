@@ -67,12 +67,14 @@ uv run hid-send --text-b64 $b64 --enter --char-delay 8 --delay-ms 300
 Send special keys, presets, or arbitrary modifier combos:
 - **Single keys:** `ENTER`, `TAB`, `ESC`, `BACKSPACE`, `DELETE` (`DEL`), `INSERT` (`INS`), `SPACE`, `PLUS`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `HOME`, `END`, `PAGEUP`, `PAGEDOWN`, `PRINTSCREEN` (`PRTSC`/`SYSRQ`), `PAUSE`, `WIN` (`GUI`), `MENU`, `CAPSLOCK`, `NUMLOCK`, `SCROLLLOCK`, `F1`–`F12`.
 - **Preset keys (`--key`):** `CTRL_C`, `CTRL_V`, `CTRL_X`, `CTRL_Z`, `CTRL_A`, `ALT_TAB`, `ALT_F4`, `WIN_R`, `WIN_X`, `CTRL_ALT_DEL`, `CTRL_SHIFT_ESC`, `CTRL_SHIFT_ENTER`.
+- **Media/Consumer keys (`--media` or `--key`):** `MUTE`, `VOL_UP`, `VOL_DOWN`, `PLAY_PAUSE`, `STOP`, `NEXT`, `PREV`, `FFWD`, `REWIND`, `CALC`, `MAIL`, `BROWSER_HOME`, `BROWSER_BACK`, `BROWSER_FORWARD`, `BROWSER_REFRESH`, `BROWSER_SEARCH`, `BRIGHTNESS_UP`, `BRIGHTNESS_DOWN`, or raw hex (`0x00E9`).
 - **Generic combos (`--combo`):** `CTRL+ALT+DEL`, `ALT+F4`, `WIN+x`, `CTRL+SHIFT+ESC`, `SHIFT+F10`, `CTRL+c` *(use lowercase letters for Ctrl+letter shortcuts so Shift is not implied)*.
 
 ```powershell
 uv run hid-send --key CTRL_C
 uv run hid-send --key F4
 uv run hid-send --combo CTRL+SHIFT+ENTER --delay-ms 500
+uv run hid-send --media VOL_UP --media VOL_UP --media MUTE
 ```
 
 Type a multi-line script file line by line:
@@ -112,6 +114,8 @@ uv run hid-bridge --live
 - `KEY:<name>` -> `OK` or `ERR:UNKNOWN_KEY`
 - `COMBO:<mod>+<key>` -> `OK` or `ERR:INVALID_COMBO`
 - `REPORT:<mod_hex>[:<k0_hex>,...]` -> `OK` or `ERR:INVALID_ARG` (raw 8-byte USB HID Boot keyboard report used by `--live` / `hid-live` when supported, with automatic fallback to `TEXT:`/`KEY:`/`COMBO:` on older firmware)
+- `MEDIA:<name|0xHEX>` -> `OK` or `ERR:UNKNOWN_KEY` (USB HID Consumer Control `Usage Page 0x0C`, Report ID 3)
+- `CREPORT:<hex4>` -> `OK` or `ERR:INVALID_ARG` (raw 16-bit Consumer Control press/hold/release, `0000`..`03FF`)
 - `DELAY:<0..10000>` / `CHAR_DELAY:<0..500>` -> `OK` or `ERR:INVALID_ARG`
 - Lines exceeding 511 bytes return `ERR:LINE_TOO_LONG` without executing truncated commands.
 

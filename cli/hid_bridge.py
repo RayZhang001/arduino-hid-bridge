@@ -74,6 +74,7 @@ class EventLog:
 class CommandRequest(BaseModel):
     raw: str | None = None
     report: str | None = None
+    creport: str | None = None
     text: str | None = None
     b64: bool = False
     enter: bool = False
@@ -81,6 +82,8 @@ class CommandRequest(BaseModel):
     keys: list[str] = []
     combo: str | None = None
     combos: list[str] = []
+    media: str | None = None
+    medias: list[str] = []
     delay_ms: int | None = None
     char_delay_ms: int | None = None
     source: str = "cli"
@@ -94,6 +97,8 @@ def format_event_message(req: CommandRequest) -> str:
         parts.append(req.raw)
     if req.report is not None:
         parts.append(f"[REPORT:{req.report}]")
+    if req.creport is not None:
+        parts.append(f"[CREPORT:{req.creport}]")
     if req.text is not None:
         parts.append(req.text + (" [ENTER]" if req.enter else ""))
     for key in req.keys:
@@ -104,6 +109,10 @@ def format_event_message(req: CommandRequest) -> str:
         parts.append(f"[COMBO:{combo}]")
     if req.combo:
         parts.append(f"[COMBO:{req.combo}]")
+    for media in req.medias:
+        parts.append(f"[MEDIA:{media.upper()}]")
+    if req.media:
+        parts.append(f"[MEDIA:{req.media.upper()}]")
     if req.delay_ms is not None:
         parts.append(f"[DELAY:{req.delay_ms}ms]")
     return " ".join(parts)

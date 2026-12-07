@@ -65,6 +65,24 @@ VK_OVERRIDE_TO_HID: dict[int, int] = {
     **{0x7C + i: 0x68 + i for i in range(12)},  # F13..F24
 }
 
+# Windows multimedia / browser / app VKs -> (HID Usage Page 0x0C usage ID, media name).
+VK_CONSUMER_KEYS: dict[int, tuple[int, str]] = {
+    0xAD: (0x00E2, "MUTE"),
+    0xAE: (0x00EA, "VOL_DOWN"),
+    0xAF: (0x00E9, "VOL_UP"),
+    0xB0: (0x00B5, "NEXT"),
+    0xB1: (0x00B6, "PREV"),
+    0xB2: (0x00B7, "STOP"),
+    0xB3: (0x00CD, "PLAY_PAUSE"),
+    0xA6: (0x0224, "BROWSER_BACK"),
+    0xA7: (0x0225, "BROWSER_FORWARD"),
+    0xA8: (0x0227, "BROWSER_REFRESH"),
+    0xAA: (0x0221, "BROWSER_SEARCH"),
+    0xAC: (0x0223, "BROWSER_HOME"),
+    0xB4: (0x018A, "MAIL"),
+    0xB7: (0x0192, "CALC"),
+}
+
 # PS/2 Set-1 (scan_code, extended_flag) -> USB HID Keyboard Usage ID (0x04..0x65).
 SCANCODE_TO_HID: dict[tuple[int, bool], int] = {
     (0x01, False): 0x29,  # ESC
@@ -267,10 +285,12 @@ class LiveStep:
 class LiveKeyState:
     """Universal keyboard state tracker producing raw HID reports or legacy commands."""
 
-    def __init__(self, supports_report: bool = True) -> None:
+    def __init__(self, supports_report: bool = True, supports_creport: bool = True) -> None:
         self.supports_report = supports_report
+        self.supports_creport = supports_creport
         self.mod_mask = 0
         self.active_usages: list[int] = []
+        self.active_consumer_usage: int = 0
         self._combo_fired_mods = False
 
     def format_report(self) -> str:
@@ -281,13 +301,18 @@ class LiveKeyState:
         return f"{mod_hex}:{keys_hex}"
 
     def release_all(self) -> dict | None:
-        had_state = bool(self.mod_mask or self.active_usages)
+        had_kbd = bool(self.mod_mask or self.active_usages)
+        had_consumer = self.active_consumer_usage != 0
         self.mod_mask = 0
         self.active_usages.clear()
+        self.active_consumer_usage = 0
         self._combo_fired_mods = False
-        if had_state and self.supports_report:
-            return {"report": "00"}
-        return None
+        payload: dict[str, str] = {}
+        if had_kbd and self.supports_report:
+            payload["report"] = "00"
+        if had_consumer and self.supports_creport:
+            payload["creport"] = "0000"
+        return payload or None
 
     def _modifier_names(self) -> list[str]:
         parts: list[str] = []
@@ -375,6 +400,29 @@ class LiveKeyState:
                 return LiveStep(suppress=True, payload={"key": key_name}, label=f"[{key_name}]")
             return LiveStep(suppress=True)
 
+        consumer = VK_CONSUMER_KEYS.get(vk_code)
+        if consumer is not None:
+            usage, media_name = consumer
+            if not self.supports_creport:
+                return LiveStep(suppress=False)
+            if self.supports_report:
+                if is_down:
+                    if self.active_consumer_usage == usage:
+                        return LiveStep(suppress=True)
+                    self.active_consumer_usage = usage
+                    return LiveStep(
+                        suppress=True,
+                        payload={"creport": f"{usage:04X}"},
+                        label=f"[{media_name}]",
+                    )
+                if self.active_consumer_usage:
+                    self.active_consumer_usage = 0
+                    return LiveStep(suppress=True, payload={"creport": "0000"})
+                return LiveStep(suppress=True)
+            if is_down:
+                return LiveStep(suppress=True, payload={"media": media_name}, label=f"[{media_name}]")
+            return LiveStep(suppress=True)
+
         hid_usage = key_to_hid_usage(vk_code, scan_code, extended)
         if hid_usage is None:
             return LiveStep(suppress=True)
@@ -437,10 +485,11 @@ class _UniversalKeyboardHook:
         self,
         event_queue: queue.SimpleQueue[LiveStep | None],
         supports_report: bool = True,
+        supports_creport: bool = True,
         allow_injected: bool = False,
     ) -> None:
         self._queue = event_queue
-        self._state = LiveKeyState(supports_report=supports_report)
+        self._state = LiveKeyState(supports_report=supports_report, supports_creport=supports_creport)
         self._allow_injected = allow_injected
         self._stop = threading.Event()
         self._ready = threading.Event()
@@ -569,9 +618,9 @@ def stream_external_events(
             time.sleep(0.3)
 
 
-def _probe_report_support(send_fn: Callable[[dict], object]) -> bool:
+def _probe_cmd_ok(send_fn: Callable[[dict], object], raw_cmd: str) -> bool:
     try:
-        res = send_fn({"raw": "REPORT:00"})
+        res = send_fn({"raw": raw_cmd})
         if isinstance(res, dict):
             responses = res.get("responses") or []
         elif isinstance(res, list):
@@ -588,14 +637,22 @@ def run_live_key_loop(
     io_lock: threading.Lock,
 ) -> None:
     """Capture physical keyboard events cleanly via WH_KEYBOARD_LL and forward them."""
-    supports_report = _probe_report_support(send_fn)
+    supports_report = _probe_cmd_ok(send_fn, "REPORT:00")
+    supports_creport = _probe_cmd_ok(send_fn, "CREPORT:0000")
     event_queue: queue.SimpleQueue[LiveStep | None] = queue.SimpleQueue()
-    hook = _UniversalKeyboardHook(event_queue, supports_report=supports_report)
+    hook = _UniversalKeyboardHook(
+        event_queue,
+        supports_report=supports_report,
+        supports_creport=supports_creport,
+    )
     if not hook.start():
         raise RuntimeError("Could not start Windows low-level keyboard hook for live forwarding.")
 
     mode_str = "raw HID report" if supports_report else "legacy KEY/COMBO"
-    console.print(f"Universal live KVM forwarding active ({mode_str}). External commands stream here.")
+    media_str = " + media" if supports_creport else ""
+    console.print(
+        f"Universal live KVM forwarding active ({mode_str}{media_str}). External commands stream here."
+    )
     console.print(
         "All focused keys (Win/PrtSc/Alt/F1-F12/typing) forward without echoing locally. "
         "Click away or press [bold]Ctrl+][/bold] to exit.\n"
@@ -629,9 +686,14 @@ def run_live_key_loop(
             console.print("\n[yellow]Exiting live console.[/yellow]")
     finally:
         hook.stop()
+        cleanup: dict[str, str] = {}
         if supports_report:
+            cleanup["report"] = "00"
+        if supports_creport:
+            cleanup["creport"] = "0000"
+        if cleanup:
             try:
-                send_fn({"report": "00"})
+                send_fn(cleanup)
             except Exception:
                 pass
 

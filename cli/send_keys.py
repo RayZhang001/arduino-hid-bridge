@@ -121,6 +121,10 @@ def send(
         list[str] | None,
         typer.Option("--combo", help="Generic modifier combo (e.g. CTRL+ALT+DEL, ALT+F4, WIN+x)."),
     ] = None,
+    media: Annotated[
+        list[str] | None,
+        typer.Option("--media", help="Consumer/media key (e.g. MUTE, VOL_UP, VOL_DOWN, PLAY_PAUSE, NEXT, PREV)."),
+    ] = None,
     delay_ms: Annotated[
         int | None, typer.Option("--delay-ms", help="Pause on the MCU (0-10000 ms).")
     ] = None,
@@ -136,6 +140,7 @@ def send(
 ) -> None:
     keys = key or []
     combos = combo or []
+    medias = media or []
 
     if list_ports:
         print_ports()
@@ -158,6 +163,7 @@ def send(
             text is not None,
             keys,
             combos,
+            medias,
             delay_ms is not None,
             char_delay is not None,
             file is not None,
@@ -199,8 +205,8 @@ def send(
             for line in file.read_text(encoding="utf-8").splitlines():
                 _dispatch({"text": line, "b64": b64, "enter": True})
                 time.sleep(line_delay)
-            if keys or combos or delay_ms is not None:
-                _dispatch({"keys": keys, "combos": combos, "delay_ms": delay_ms})
+            if keys or combos or medias or delay_ms is not None:
+                _dispatch({"keys": keys, "combos": combos, "medias": medias, "delay_ms": delay_ms})
             return
 
         payload: dict = {}
@@ -214,6 +220,8 @@ def send(
             payload["keys"] = keys
         if combos:
             payload["combos"] = combos
+        if medias:
+            payload["medias"] = medias
         if delay_ms is not None:
             payload["delay_ms"] = delay_ms
         _dispatch(payload)

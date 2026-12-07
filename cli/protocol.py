@@ -183,6 +183,25 @@ def format_report_command(report: str) -> str:
     return f"REPORT:{cleaned.upper()}"
 
 
+def format_media_command(media: str) -> str:
+    cleaned = media.strip()
+    if not cleaned or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError(f"Invalid media key: {media!r}")
+    if cleaned.lower().startswith("0x"):
+        return f"MEDIA:0x{cleaned[2:].upper()}"
+    return f"MEDIA:{cleaned.upper()}"
+
+
+def format_creport_command(creport: str) -> str:
+    cleaned = creport.strip()
+    if len(cleaned) != 4 or "\n" in cleaned or "\r" in cleaned:
+        raise ValueError(f"Invalid Consumer HID report hex: {creport!r}")
+    val = int(cleaned, 16)
+    if val > 0x03FF:
+        raise ValueError(f"Consumer HID usage 0x{val:04X} out of range (<= 0x03FF)")
+    return f"CREPORT:{cleaned.upper()}"
+
+
 def estimate_http_timeout_s(payload: dict[str, Any]) -> float:
     """Estimate a safe HTTP timeout for /cmd based on text chunks, keys, and delays."""
     total_s = 10.0
@@ -200,7 +219,8 @@ def estimate_http_timeout_s(payload: dict[str, Any]) -> float:
 
     key_count = len(payload.get("keys") or []) + (1 if payload.get("key") else 0)
     combo_count = len(payload.get("combos") or []) + (1 if payload.get("combo") else 0)
-    total_s += 0.5 * (key_count + combo_count)
+    media_count = len(payload.get("medias") or []) + (1 if payload.get("media") else 0)
+    total_s += 0.5 * (key_count + combo_count + media_count)
     return max(15.0, total_s)
 
 
@@ -265,6 +285,10 @@ class SerialBridge:
         if report is not None:
             responses.append(self.send_raw(format_report_command(str(report)), expected_ack="OK"))
 
+        creport = payload.get("creport")
+        if creport is not None:
+            responses.append(self.send_raw(format_creport_command(str(creport)), expected_ack="OK"))
+
         text = payload.get("text")
         if text is not None:
             responses.extend(self.send_text(str(text), force_b64=bool(payload.get("b64", False))))
@@ -284,6 +308,13 @@ class SerialBridge:
         combo = payload.get("combo")
         if combo:
             responses.append(self.send_raw(format_combo_command(str(combo)), expected_ack="OK"))
+
+        for media in payload.get("medias") or []:
+            responses.append(self.send_raw(format_media_command(str(media)), expected_ack="OK"))
+
+        media = payload.get("media")
+        if media:
+            responses.append(self.send_raw(format_media_command(str(media)), expected_ack="OK"))
 
         delay_ms = payload.get("delay_ms")
         if delay_ms is not None:

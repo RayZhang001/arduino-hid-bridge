@@ -20,6 +20,8 @@ from cli.protocol import (
     ensure_no_local_loopback,
     estimate_http_timeout_s,
     format_combo_command,
+    format_creport_command,
+    format_media_command,
     format_report_command,
     send_raw_line,
 )
@@ -135,6 +137,16 @@ class ProtocolTests(unittest.TestCase):
             format_report_command("00:04,05,06,07,08,09,0A")
         with self.assertRaises(ValueError):
             format_report_command("00:80")
+
+    def test_format_media_and_creport_commands(self) -> None:
+        self.assertEqual(format_media_command("vol_up"), "MEDIA:VOL_UP")
+        self.assertEqual(format_media_command("0x00e2"), "MEDIA:0x00E2")
+        self.assertEqual(format_creport_command("00e9"), "CREPORT:00E9")
+        self.assertEqual(format_creport_command("0000"), "CREPORT:0000")
+        with self.assertRaises(ValueError):
+            format_creport_command("0400")
+        with self.assertRaises(ValueError):
+            format_creport_command("00")
 
     def test_estimate_http_timeout_scales_with_chunks_and_delays(self) -> None:
         small = estimate_http_timeout_s({"text": "hi"})
@@ -303,6 +315,14 @@ class CliAndDaemonTests(unittest.TestCase):
         # Injected or unfocused events never leak
         self.assertFalse(legacy.process(0x5B, 0x5B, True, True, True, True).suppress)
         self.assertFalse(raw.process(0x41, 0x1E, False, True, False, False).suppress)
+
+        # Consumer / media keys in raw CREPORT mode
+        self.assertEqual(raw.process(0xAF, 0x00, True, True, False, True).payload, {"creport": "00E9"})
+        self.assertEqual(raw.process(0xAF, 0x00, True, False, False, True).payload, {"creport": "0000"})
+        # Consumer key held across focus loss clears cleanly
+        raw.process(0xAE, 0x00, True, True, False, True)
+        lost = raw.process(0xAE, 0x00, True, False, False, False)
+        self.assertEqual(lost.payload, {"creport": "0000"})
 
 
 if __name__ == "__main__":
