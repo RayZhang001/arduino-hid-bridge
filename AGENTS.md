@@ -8,9 +8,11 @@
 - Install deps: `uv sync`
 - Health check: `uv run hid-send --ping` (expects `PONG`)
 - Type text + Enter: `uv run hid-send --text "ipconfig" --enter`
-- Send special key/combo: `uv run hid-send --key ENTER` (also `UP`, `DOWN`, `TAB`, `ESC`, `BACKSPACE`, `CTRL_C`, `F1`–`F12`)
+- Send special key/combo: `uv run hid-send --key F4` or `uv run hid-send --combo CTRL+SHIFT+ESC`
+- Type complex text / slow cadence / pause: `uv run hid-send --text-b64 <base64> --char-delay 8 --delay-ms 300 --enter`
 - Type file line-by-line: `uv run hid-send --file commands.txt`
 - List serial ports: `uv run hid-send --list-ports`
+- Run unit tests: `uv run python -m unittest discover -s tests -v`
 
 ## Gotchas & Constraints
 - **Use `uv`**, not `pip`.

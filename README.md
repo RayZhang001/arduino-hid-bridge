@@ -32,10 +32,13 @@ flowchart LR
 ## 3. Flash the Pro Micro
 
 1. Plug the **Pro Micro** into **this laptop** via USB-C.
-2. Open `firmware/pro_micro_hid_bridge/pro_micro_hid_bridge.ino` in Arduino IDE (or `arduino-cli`).
-3. Select board **Arduino Micro** or **SparkFun Pro Micro (ATmega32U4, 5V/16MHz)** and its COM port, then **Upload**.
-4. Once uploaded, **unplug the Pro Micro from this laptop and plug it into the broken PC**.
-5. Plug the **CH340E** into **this laptop**.
+2. Flash `firmware/pro_micro_hid_bridge/pro_micro_hid_bridge.ino` using Arduino IDE (**Arduino Leonardo** / **SparkFun Pro Micro 5V/16MHz**) or the bundled `arduino-cli`:
+   ```powershell
+   .\tools\arduino-cli\arduino-cli.exe compile --fqbn arduino:avr:leonardo .\firmware\pro_micro_hid_bridge
+   .\tools\arduino-cli\arduino-cli.exe upload -p COMx --fqbn arduino:avr:leonardo .\firmware\pro_micro_hid_bridge
+   ```
+3. Once uploaded, **unplug the Pro Micro from this laptop and plug it into the target PC**.
+4. Plug the **CH340E** into **this laptop**.
 
 ## 4. Python CLI Usage (on This Laptop)
 
@@ -55,10 +58,21 @@ Type a command and press Enter:
 uv run hid-send --text "bcdedit /enum" --enter
 ```
 
-Send special keys / combos (`ENTER`, `TAB`, `ESC`, `BACKSPACE`, `UP`, `DOWN`, `CTRL_C`, `CTRL_ALT_DEL`, etc.):
+Type complex strings safely from PowerShell without quoting headaches (`--text-b64`), or slow down typing for picky BIOS/UEFI screens (`--char-delay`):
+```powershell
+$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('Write-Host "$env:TEMP"'))
+uv run hid-send --text-b64 $b64 --enter --char-delay 8 --delay-ms 300
+```
+
+Send special keys, presets, or arbitrary modifier combos:
+- **Single keys:** `ENTER`, `TAB`, `ESC`, `BACKSPACE`, `DELETE` (`DEL`), `INSERT` (`INS`), `SPACE`, `PLUS`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `HOME`, `END`, `PAGEUP`, `PAGEDOWN`, `PRINTSCREEN` (`PRTSC`/`SYSRQ`), `PAUSE`, `WIN` (`GUI`), `MENU`, `CAPSLOCK`, `NUMLOCK`, `SCROLLLOCK`, `F1`–`F12`.
+- **Preset keys (`--key`):** `CTRL_C`, `CTRL_V`, `CTRL_X`, `CTRL_Z`, `CTRL_A`, `ALT_TAB`, `ALT_F4`, `WIN_R`, `WIN_X`, `CTRL_ALT_DEL`, `CTRL_SHIFT_ESC`, `CTRL_SHIFT_ENTER`.
+- **Generic combos (`--combo`):** `CTRL+ALT+DEL`, `ALT+F4`, `WIN+x`, `CTRL+SHIFT+ESC`, `SHIFT+F10`, `CTRL+c` *(use lowercase letters for Ctrl+letter shortcuts so Shift is not implied)*.
+
 ```powershell
 uv run hid-send --key CTRL_C
-uv run hid-send --key ENTER
+uv run hid-send --key F4
+uv run hid-send --combo CTRL+SHIFT+ENTER --delay-ms 500
 ```
 
 Type a multi-line script file line by line:
@@ -86,3 +100,19 @@ uv run hid-bridge --live
    uv run hid-live
    ```
 3. `hid-send` automatically detects `hid-bridge` on `http://127.0.0.1:8766` and routes commands through it without closing the serial port.
+
+## 6. UART Protocol & Tests
+
+`Serial1` (`115200` baud, `\n`-delimited, 512-byte line buffer) supports:
+- `PING` -> `PONG`
+- `TEXT:<ascii>` -> `OK` (`hid-send` chunks at 200 chars and switches to `B64:` automatically for control characters like `\n` or `\t`)
+- `B64:<base64>` -> `OK` or `ERR:INVALID_B64`
+- `KEY:<name>` -> `OK` or `ERR:UNKNOWN_KEY`
+- `COMBO:<mod>+<key>` -> `OK` or `ERR:INVALID_COMBO`
+- `DELAY:<0..10000>` / `CHAR_DELAY:<0..500>` -> `OK` or `ERR:INVALID_ARG`
+- Lines exceeding 511 bytes return `ERR:LINE_TOO_LONG` without executing truncated commands.
+
+Run unit tests (no hardware required):
+```powershell
+uv run python -m unittest discover -s tests -v
+```
