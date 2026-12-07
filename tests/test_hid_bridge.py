@@ -1,0 +1,221 @@
+"""Unit tests for HID bridge serial protocol, daemon dispatch, and Typer CLIs."""
+
+from __future__ import annotations
+
+import base64
+import unittest
+from unittest.mock import patch
+
+from typer.testing import CliRunner
+
+from cli import hid_bridge, send_keys
+from cli.protocol import (
+    MAX_TEXT_CHUNK,
+    ProtocolError,
+    SerialBridge,
+    encode_text_commands,
+    estimate_http_timeout_s,
+    format_combo_command,
+    send_raw_line,
+)
+
+
+class FakeSerial:
+    """In-memory serial double simulating Pro Micro UART ACK behavior."""
+
+    def __init__(self, responses: list[bytes] | None = None) -> None:
+        self.writes: list[str] = []
+        self._responses = list(responses or [])
+        self.closed = False
+        self.reset_calls = 0
+
+    def reset_input_buffer(self) -> None:
+        self.reset_calls += 1
+
+    def write(self, data: bytes) -> int:
+        self.writes.append(data.decode("utf-8"))
+        return len(data)
+
+    def flush(self) -> None:
+        pass
+
+    def readline(self) -> bytes:
+        if self._responses:
+            return self._responses.pop(0)
+        return b""
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_encode_text_commands_plain_and_chunked(self) -> None:
+        self.assertEqual(encode_text_commands(""), [])
+        self.assertEqual(encode_text_commands("ipconfig /all"), ["TEXT:ipconfig /all"])
+
+        long_text = "a" * (MAX_TEXT_CHUNK * 2 + 15)
+        cmds = encode_text_commands(long_text)
+        self.assertEqual(len(cmds), 3)
+        self.assertEqual(sum(len(c) - len("TEXT:") for c in cmds), len(long_text))
+        self.assertTrue(all(len(c) < 512 for c in cmds))
+
+    def test_encode_text_commands_uses_b64_for_newlines_tabs_or_forced(self) -> None:
+        multiline = "echo one\necho two\tthree\r\n"
+        cmds = encode_text_commands(multiline)
+        self.assertEqual(len(cmds), 1)
+        self.assertTrue(cmds[0].startswith("B64:"))
+        self.assertNotIn("\n", cmds[0])
+        self.assertNotIn("\r", cmds[0])
+        decoded = base64.b64decode(cmds[0][4:]).decode("utf-8")
+        self.assertEqual(decoded, multiline)
+
+        forced = encode_text_commands("hello", force_b64=True)
+        self.assertEqual(forced, ["B64:" + base64.b64encode(b"hello").decode("ascii")])
+
+    def test_send_raw_line_raises_on_timeout_and_mcu_error(self) -> None:
+        timeout_ser = FakeSerial([])
+        with self.assertRaises(ProtocolError):
+            send_raw_line(timeout_ser, "KEY:ENTER", timeout_s=0.05)
+
+        err_ser = FakeSerial([b"ERR:UNKNOWN_KEY\r\n"])
+        with self.assertRaises(ProtocolError):
+            send_raw_line(err_ser, "KEY:BAD", timeout_s=0.1)
+
+        newline_ser = FakeSerial([b"OK\n"])
+        with self.assertRaises(ValueError):
+            send_raw_line(newline_ser, "TEXT:line1\nPING")
+
+    def test_serial_bridge_execute_order_and_validation(self) -> None:
+        fake_ser = FakeSerial([b"OK\n"] * 7)
+        with patch("cli.protocol.serial.Serial", return_value=fake_ser):
+            bridge = SerialBridge("COM99")
+            responses = bridge.execute(
+                {
+                    "char_delay_ms": 12,
+                    "text": "dir\nwhoami",
+                    "enter": True,
+                    "keys": ["f4"],
+                    "combos": ["CTRL+ALT+DEL"],
+                    "delay_ms": 250,
+                }
+            )
+            bridge.close()
+
+        self.assertTrue(fake_ser.closed)
+        self.assertEqual(len(responses), 6)
+        self.assertEqual(
+            [w.rstrip("\n") for w in fake_ser.writes],
+            [
+                "CHAR_DELAY:12",
+                "B64:" + base64.b64encode(b"dir\nwhoami").decode("ascii"),
+                "KEY:ENTER",
+                "KEY:F4",
+                "COMBO:CTRL+ALT+DEL",
+                "DELAY:250",
+            ],
+        )
+
+    def test_format_combo_command_preserves_case(self) -> None:
+        self.assertEqual(format_combo_command("CTRL+c"), "COMBO:CTRL+c")
+        self.assertEqual(format_combo_command("WIN+r"), "COMBO:WIN+r")
+        with self.assertRaises(ValueError):
+            format_combo_command("CTRL++c")
+
+    def test_estimate_http_timeout_scales_with_chunks_and_delays(self) -> None:
+        small = estimate_http_timeout_s({"text": "hi"})
+        large = estimate_http_timeout_s({"text": "x" * 1000, "delay_ms": 8000, "char_delay_ms": 30})
+        self.assertGreaterEqual(small, 15.0)
+        self.assertGreater(large, 45.0)
+
+
+class CliAndDaemonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = CliRunner()
+
+    def test_help_flags_honor_typer_conventions(self) -> None:
+        for app in (send_keys.cli, hid_bridge.cli):
+            res_short = self.runner.invoke(app, ["-h"])
+            res_long = self.runner.invoke(app, ["--help"])
+            self.assertEqual(res_short.exit_code, 0)
+            self.assertEqual(res_long.exit_code, 0)
+            self.assertNotIn("--install-completion", res_short.output)
+            self.assertNotIn("--show-completion", res_short.output)
+
+    def test_send_keys_text_b64_combos_and_delays_via_daemon(self) -> None:
+        captured: list[dict] = []
+
+        def fake_post(_url: str, payload: dict) -> dict:
+            captured.append(payload)
+            return {"ok": True, "responses": ["OK"]}
+
+        encoded = base64.b64encode(b'Write-Host "$env:TEMP"\nexit\n').decode("ascii")
+        with (
+            patch("cli.send_keys.daemon_is_running", return_value=True),
+            patch("cli.send_keys.post_daemon", side_effect=fake_post),
+        ):
+            res = self.runner.invoke(
+                send_keys.cli,
+                [
+                    "--text-b64",
+                    encoded,
+                    "--enter",
+                    "--key",
+                    "F4",
+                    "--combo",
+                    "ALT+F4",
+                    "--char-delay",
+                    "8",
+                    "--delay-ms",
+                    "500",
+                ],
+            )
+        self.assertEqual(res.exit_code, 0, msg=res.output)
+        self.assertEqual(
+            captured,
+            [
+                {
+                    "char_delay_ms": 8,
+                    "text": 'Write-Host "$env:TEMP"\nexit\n',
+                    "b64": False,
+                    "enter": True,
+                    "keys": ["F4"],
+                    "combos": ["ALT+F4"],
+                    "delay_ms": 500,
+                }
+            ],
+        )
+
+    def test_send_keys_exits_nonzero_on_protocol_error(self) -> None:
+        with (
+            patch("cli.send_keys.daemon_is_running", return_value=True),
+            patch("cli.send_keys.post_daemon", side_effect=ProtocolError("Timed out")),
+        ):
+            res = self.runner.invoke(send_keys.cli, ["--key", "ENTER"])
+        self.assertEqual(res.exit_code, 2)
+
+    def test_daemon_dispatch_logs_formatted_events(self) -> None:
+        fake_ser = FakeSerial([b"OK\n", b"OK\n", b"OK\n"])
+        with patch("cli.protocol.serial.Serial", return_value=fake_ser):
+            bridge = SerialBridge("COM99")
+        events = hid_bridge.EventLog()
+        req = hid_bridge.CommandRequest(
+            char_delay_ms=5,
+            text="bootcfg",
+            enter=True,
+            combo="CTRL+ALT+DEL",
+            source="cli",
+        )
+        # Send enough responses for all 4 commands (CHAR_DELAY, TEXT, ENTER, COMBO)
+        fake_ser._responses.append(b"OK\n")
+        responses = hid_bridge.dispatch_command(bridge, events, req)
+        bridge.close()
+        self.assertEqual(responses, ["OK", "OK", "OK", "OK"])
+        latest, items = events.since(0)
+        self.assertEqual(latest, 1)
+        self.assertIn("[CHAR_DELAY:5ms]", items[0]["message"])
+        self.assertIn("bootcfg [ENTER]", items[0]["message"])
+        self.assertIn("[COMBO:CTRL+ALT+DEL]", items[0]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

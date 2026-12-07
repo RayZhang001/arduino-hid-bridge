@@ -18,7 +18,7 @@ import typer
 from rich.console import Console
 from rich.logging import RichHandler
 
-DEFAULT_URL = "http://127.0.0.1:8766"
+from cli.protocol import DEFAULT_DAEMON_URL
 
 logging.basicConfig(
     level=logging.INFO,
@@ -43,10 +43,17 @@ EXTENDED_KEY_MAP = {
     "O": "END",
     "I": "PAGEUP",
     "Q": "PAGEDOWN",
+    "R": "INSERT",
     "S": "DELETE",
     ";": "F1",
     "<": "F2",
+    "=": "F3",
+    ">": "F4",
+    "?": "F5",
+    "@": "F6",
+    "A": "F7",
     "B": "F8",
+    "C": "F9",
     "D": "F10",
     "\x85": "F11",
     "\x86": "F12",
@@ -154,7 +161,7 @@ def run_live_key_loop(
 def live(
     url: Annotated[
         str, typer.Option("--url", help="hid-bridge base URL.")
-    ] = DEFAULT_URL,
+    ] = DEFAULT_DAEMON_URL,
 ) -> None:
     try:
         health = check_daemon(url)

@@ -4,6 +4,8 @@ Send keyboard commands to the ATmega32U4 Pro Micro HID bridge over CH340E UART.
 Automatically routes through hid-bridge if running, or opens the COM port directly.
 """
 
+import base64
+import binascii
 import json
 import logging
 import time
@@ -83,6 +85,7 @@ def print_ports() -> None:
 
 @cli.command()
 def send(
+    ctx: typer.Context,
     port: Annotated[
         str | None, typer.Option("--port", help="COM port (e.g. COM9). Auto-detects CH340 if omitted.")
     ] = None,
@@ -99,13 +102,30 @@ def send(
         bool, typer.Option("--ping", help="Send PING and expect PONG.")
     ] = False,
     text: Annotated[
-        str | None, typer.Option("--text", help="Text string to type.")
+        str | None, typer.Option("--text", help="Text string to type (auto-encodes control chars via B64).")
     ] = None,
+    text_b64: Annotated[
+        str | None,
+        typer.Option("--text-b64", help="Base64-encoded UTF-8 text to type (safe for complex quoting)."),
+    ] = None,
+    b64: Annotated[
+        bool, typer.Option("--b64", help="Force B64: wire encoding when sending --text.")
+    ] = False,
     enter: Annotated[
-        bool, typer.Option("--enter", help="Press ENTER after --text.")
+        bool, typer.Option("--enter", help="Press ENTER after --text / --text-b64.")
     ] = False,
     key: Annotated[
-        list[str] | None, typer.Option("--key", help="Special key/combo (e.g. ENTER, CTRL_C, TAB).")
+        list[str] | None, typer.Option("--key", help="Special key/preset (e.g. ENTER, F4, CTRL_C).")
+    ] = None,
+    combo: Annotated[
+        list[str] | None,
+        typer.Option("--combo", help="Generic modifier combo (e.g. CTRL+ALT+DEL, ALT+F4, WIN+x)."),
+    ] = None,
+    delay_ms: Annotated[
+        int | None, typer.Option("--delay-ms", help="Pause on the MCU (0-10000 ms).")
+    ] = None,
+    char_delay: Annotated[
+        int | None, typer.Option("--char-delay", help="Per-character typing delay on MCU (0-500 ms).")
     ] = None,
     file: Annotated[
         Path | None, typer.Option("--file", help="Text/script file to type line by line.")
@@ -115,9 +135,36 @@ def send(
     ] = 0.15,
 ) -> None:
     keys = key or []
+    combos = combo or []
 
     if list_ports:
         print_ports()
+        raise typer.Exit()
+
+    if text is not None and text_b64 is not None:
+        logger.error("Pass either --text or --text-b64, not both.")
+        raise typer.Exit(code=2)
+
+    if text_b64 is not None:
+        try:
+            text = base64.b64decode(text_b64.encode("ascii"), validate=True).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError) as exc:
+            logger.error("Invalid --text-b64 payload: %s", exc)
+            raise typer.Exit(code=2)
+
+    has_action = any(
+        [
+            ping,
+            text is not None,
+            keys,
+            combos,
+            delay_ms is not None,
+            char_delay is not None,
+            file is not None,
+        ]
+    )
+    if not has_action:
+        typer.echo(ctx.get_help())
         raise typer.Exit()
 
     bridge: SerialBridge | None = None
@@ -146,16 +193,30 @@ def send(
                 raise typer.Exit(code=2)
             return
 
-        if text is not None:
-            _dispatch({"text": text, "enter": enter})
-
-        if keys:
-            _dispatch({"keys": keys})
-
         if file is not None:
+            if char_delay is not None:
+                _dispatch({"char_delay_ms": char_delay})
             for line in file.read_text(encoding="utf-8").splitlines():
-                _dispatch({"text": line, "enter": True})
+                _dispatch({"text": line, "b64": b64, "enter": True})
                 time.sleep(line_delay)
+            if keys or combos or delay_ms is not None:
+                _dispatch({"keys": keys, "combos": combos, "delay_ms": delay_ms})
+            return
+
+        payload: dict = {}
+        if char_delay is not None:
+            payload["char_delay_ms"] = char_delay
+        if text is not None:
+            payload["text"] = text
+            payload["b64"] = b64
+            payload["enter"] = enter
+        if keys:
+            payload["keys"] = keys
+        if combos:
+            payload["combos"] = combos
+        if delay_ms is not None:
+            payload["delay_ms"] = delay_ms
+        _dispatch(payload)
     except (ProtocolError, ValueError) as exc:
         logger.error("MCU/bridge error: %s", exc)
         raise typer.Exit(code=2)
