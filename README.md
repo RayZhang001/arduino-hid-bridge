@@ -91,7 +91,7 @@ uv run hid-bridge --live
 *(Press `Ctrl+]` to exit; external `hid-send` commands stream into the same terminal.)*
 
 **Two-terminal mode:**
-1. Start the shared FastAPI serial bridge in one terminal:
+1. Start the shared FastAPI serial bridge in one terminal *(press `Ctrl+C`, `Ctrl+]`, or `q` to stop)*:
    ```powershell
    uv run hid-bridge
    ```
@@ -100,6 +100,8 @@ uv run hid-bridge --live
    uv run hid-live
    ```
 3. `hid-send` automatically detects `hid-bridge` on `http://127.0.0.1:8766` and routes commands through it without closing the serial port.
+
+> **Loopback Guard:** Both `hid-bridge --live` and `hid-live` automatically block startup if the Pro Micro (`VID:PID=2341:8036`) is attached to the same host (which would cause an infinite keyboard feedback loop). Pass `--allow-loopback` only when testing intentionally into a non-terminal window.
 
 ## 6. UART Protocol & Tests
 

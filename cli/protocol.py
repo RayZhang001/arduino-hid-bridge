@@ -37,6 +37,34 @@ def find_ch340_port() -> str | None:
     return None
 
 
+LOCAL_HID_VID_PIDS = ("2341:8036", "2341:0036", "1b4f:9205", "1b4f:9206")
+
+
+def find_local_hid_ports() -> list[str]:
+    """Return COM devices matching a local ATmega32U4 USB-HID board (Pro Micro/Leonardo)."""
+    matches: list[str] = []
+    for p in serial.tools.list_ports.comports():
+        hwid = (p.hwid or "").lower()
+        desc = (p.description or "").lower()
+        if any(vp in hwid for vp in LOCAL_HID_VID_PIDS) or "arduino leonardo" in desc:
+            matches.append(p.device)
+    return matches
+
+
+def ensure_no_local_loopback(allow_loopback: bool, mode_label: str = "--live") -> None:
+    """Raise ProtocolError when a local Pro Micro would cause an echo loop in live mode."""
+    if allow_loopback:
+        return
+    local_hid = find_local_hid_ports()
+    if local_hid:
+        raise ProtocolError(
+            f"Loopback detected: Pro Micro USB HID ({', '.join(local_hid)}) is plugged into THIS PC. "
+            f"Running {mode_label} here echoes typed keys back into this terminal infinitely. "
+            "Unplug Pro Micro USB-C from this PC, run 'hid-bridge' without --live, "
+            "or pass --allow-loopback if intentional."
+        )
+
+
 def _read_response_line(ser: Any, cmd: str, timeout_s: float) -> str:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:

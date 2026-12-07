@@ -18,7 +18,7 @@ import typer
 from rich.console import Console
 from rich.logging import RichHandler
 
-from cli.protocol import DEFAULT_DAEMON_URL
+from cli.protocol import DEFAULT_DAEMON_URL, ProtocolError, ensure_no_local_loopback
 
 logging.basicConfig(
     level=logging.INFO,
@@ -162,7 +162,20 @@ def live(
     url: Annotated[
         str, typer.Option("--url", help="hid-bridge base URL.")
     ] = DEFAULT_DAEMON_URL,
+    allow_loopback: Annotated[
+        bool,
+        typer.Option(
+            "--allow-loopback",
+            help="Allow live forwarding even when a Pro Micro USB HID board is plugged into this PC.",
+        ),
+    ] = False,
 ) -> None:
+    try:
+        ensure_no_local_loopback(allow_loopback, "hid-live")
+    except ProtocolError as exc:
+        logger.error("%s", exc)
+        raise typer.Exit(code=2)
+
     try:
         health = check_daemon(url)
     except Exception as exc:

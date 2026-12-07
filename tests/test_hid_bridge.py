@@ -6,15 +6,18 @@ import base64
 import unittest
 from unittest.mock import patch
 
+from types import SimpleNamespace
+
 from typer.testing import CliRunner
 import serial
 
-from cli import hid_bridge, send_keys
+from cli import hid_bridge, live_console, send_keys
 from cli.protocol import (
     MAX_TEXT_CHUNK,
     ProtocolError,
     SerialBridge,
     encode_text_commands,
+    ensure_no_local_loopback,
     estimate_http_timeout_s,
     format_combo_command,
     send_raw_line,
@@ -227,6 +230,22 @@ class CliAndDaemonTests(unittest.TestCase):
         with patch("cli.hid_bridge.SerialBridge", side_effect=ProtocolError("port busy")):
             res = self.runner.invoke(hid_bridge.cli, ["--port", "COM9"])
         self.assertEqual(res.exit_code, 1)
+
+    def test_loopback_guard_blocks_live_when_pro_micro_attached(self) -> None:
+        ports = [
+            SimpleNamespace(device="COM8", description="USB Serial Device (COM8)", hwid="USB VID:PID=2341:8036"),
+            SimpleNamespace(device="COM9", description="USB-SERIAL CH340 (COM9)", hwid="USB VID:PID=1A86:7523"),
+        ]
+        with patch("cli.protocol.serial.tools.list_ports.comports", return_value=ports):
+            with self.assertRaises(ProtocolError) as ctx:
+                ensure_no_local_loopback(False, "--live")
+            self.assertIn("COM8", str(ctx.exception))
+            ensure_no_local_loopback(True, "--live")
+
+            res_bridge = self.runner.invoke(hid_bridge.cli, ["--live"])
+            res_live = self.runner.invoke(live_console.cli, [])
+        self.assertEqual(res_bridge.exit_code, 2)
+        self.assertEqual(res_live.exit_code, 2)
 
 
 if __name__ == "__main__":

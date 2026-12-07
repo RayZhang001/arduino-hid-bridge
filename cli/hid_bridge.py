@@ -5,7 +5,10 @@ and CLI calls (hid-send) can run concurrently without COM port conflicts.
 """
 
 import asyncio
+import ctypes
 import logging
+import signal
+import sys
 import threading
 from collections import deque
 from typing import Annotated
@@ -18,7 +21,13 @@ from rich.console import Console
 from rich.logging import RichHandler
 
 from cli.live_console import run_live_key_loop
-from cli.protocol import DEFAULT_HTTP_PORT, ProtocolError, SerialBridge, find_ch340_port
+from cli.protocol import (
+    DEFAULT_HTTP_PORT,
+    ProtocolError,
+    SerialBridge,
+    ensure_no_local_loopback,
+    find_ch340_port,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -150,6 +159,88 @@ def create_app(
     return app
 
 
+def _wait_for_server_exit(
+    server: uvicorn.Server,
+    server_thread: threading.Thread,
+) -> None:
+    """Wait until uvicorn finishes or the user requests shutdown via signal/key."""
+    stop_event = threading.Event()
+    prev_handlers: dict[int, object] = {}
+
+    def _on_signal(_signum: int, _frame: object) -> None:
+        stop_event.set()
+
+    for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                prev_handlers[int(sig)] = signal.signal(sig, _on_signal)
+            except (ValueError, OSError):
+                pass
+
+    console_handler = None
+    kernel32 = None
+    console_check = None
+    if sys.platform == "win32":
+        try:
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetConsoleCtrlHandler(None, False)
+            handler_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_uint)
+
+            def _win_ctrl_handler(ctrl_type: int) -> bool:
+                if ctrl_type in (0, 1, 2):  # CTRL_C_EVENT, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT
+                    stop_event.set()
+                    return True
+                return False
+
+            console_handler = handler_type(_win_ctrl_handler)
+            kernel32.SetConsoleCtrlHandler(console_handler, True)
+        except Exception:
+            console_handler = None
+
+        if sys.stdin is not None and sys.stdin.isatty():
+            try:
+                import msvcrt
+
+                def _poll_tty_exit() -> bool:
+                    while msvcrt.kbhit():
+                        ch = msvcrt.getwch()
+                        if ch in ("\x00", "\xe0"):
+                            if msvcrt.kbhit():
+                                msvcrt.getwch()
+                            continue
+                        if ch in ("q", "Q", "\x1d", "\x03"):
+                            return True
+                    return False
+
+                console_check = _poll_tty_exit
+            except Exception:
+                console_check = None
+
+    try:
+        while server_thread.is_alive() and not stop_event.is_set():
+            if console_check is not None and console_check():
+                stop_event.set()
+                break
+            stop_event.wait(timeout=0.1)
+    finally:
+        if kernel32 is not None and console_handler is not None:
+            try:
+                kernel32.SetConsoleCtrlHandler(console_handler, False)
+            except Exception:
+                pass
+        for sig_num, handler in prev_handlers.items():
+            try:
+                signal.signal(sig_num, handler)
+            except (ValueError, OSError):
+                pass
+        server.should_exit = True
+        server_thread.join(timeout=1.0)
+        if server_thread.is_alive():
+            server.force_exit = True
+            server_thread.join(timeout=0.5)
+
+
 @cli.command()
 def run(
     port: Annotated[
@@ -161,7 +252,21 @@ def run(
     live: Annotated[
         bool, typer.Option("--live", "-l", help="Run interactive live key forwarding in this terminal.")
     ] = False,
+    allow_loopback: Annotated[
+        bool,
+        typer.Option(
+            "--allow-loopback",
+            help="Allow --live even when a Pro Micro USB HID board is plugged into this PC.",
+        ),
+    ] = False,
 ) -> None:
+    if live:
+        try:
+            ensure_no_local_loopback(allow_loopback, "--live")
+        except ProtocolError as exc:
+            logger.error("%s", exc)
+            raise typer.Exit(code=2)
+
     com_port = port or find_ch340_port()
     if not com_port:
         logger.error("Could not auto-detect CH340 COM port. Pass --port COMx.")
@@ -178,11 +283,14 @@ def run(
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=http_port, log_level="warning")
     )
+    # Run signal handling on the main thread so Ctrl+C/Break/q always stops promptly on Windows.
+    server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
     logger.info("HID bridge listening on http://127.0.0.1:%d -> %s", http_port, com_port)
+    server_thread = threading.Thread(target=server.run, daemon=True)
+    server_thread.start()
     try:
         if live:
-            threading.Thread(target=server.run, daemon=True).start()
             run_live_key_loop(
                 lambda payload: dispatch_command(
                     bridge, events, CommandRequest(**payload, source="live"), io_lock=io_lock
@@ -190,11 +298,16 @@ def run(
                 io_lock,
             )
         else:
-            server.run()
+            logger.info("Press Ctrl+C, Ctrl+], or q to stop.")
+            _wait_for_server_exit(server, server_thread)
     except KeyboardInterrupt:
         pass
     finally:
         server.should_exit = True
+        server_thread.join(timeout=1.0)
+        if server_thread.is_alive():
+            server.force_exit = True
+            server_thread.join(timeout=0.5)
         bridge.close()
 
 
