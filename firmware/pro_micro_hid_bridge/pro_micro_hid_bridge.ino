@@ -219,6 +219,12 @@ void typeBytesSafe(const uint8_t* data, size_t len) {
     if (b == '\r') {
       continue;
     }
+    // Arduino's US _asciimap maps 0x09 ('\t') to 0, so map explicitly to KEY_TAB.
+    if (b == '\t') {
+      b = KEY_TAB;
+    } else if (b == '\n') {
+      b = KEY_RETURN;
+    }
     Keyboard.write(b);
     if (charDelayMs > 0) {
       delay(charDelayMs);
