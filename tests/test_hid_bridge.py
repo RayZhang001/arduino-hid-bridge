@@ -272,6 +272,14 @@ class CliAndDaemonTests(unittest.TestCase):
         self.assertEqual(state.process(0x5B, True, True, True), (False, None))
         self.assertEqual(state.process(0x5B, True, False, False), (False, None))
 
+        # Standalone PrintScreen and Alt+PrintScreen while focused
+        self.assertEqual(state.process(0x2C, True, False, True), (True, {"key": "PRINTSCREEN"}))
+        self.assertEqual(state.process(0x2C, False, False, True), (True, None))
+        self.assertEqual(state.process(0xA4, True, False, True), (False, None))
+        self.assertEqual(state.process(0x2C, True, False, True), (True, {"combo": "ALT+PRINTSCREEN"}))
+        self.assertEqual(state.process(0x2C, False, False, True), (True, None))
+        self.assertEqual(state.process(0xA4, False, False, True), (False, None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,6 +64,7 @@ EXTENDED_KEY_MAP = {
 
 VK_LWIN = 0x5B
 VK_RWIN = 0x5C
+VK_SNAPSHOT = 0x2C
 VK_SHIFT_CODES = frozenset({0x10, 0xA0, 0xA1})
 VK_CTRL_CODES = frozenset({0x11, 0xA2, 0xA3})
 VK_ALT_CODES = frozenset({0x12, 0xA4, 0xA5})
@@ -131,6 +132,16 @@ class WinKeyState:
             return True
         return False
 
+    def _active_modifiers(self) -> list[str]:
+        parts: list[str] = []
+        if self.ctrl_down:
+            parts.append("CTRL")
+        if self.alt_down:
+            parts.append("ALT")
+        if self.shift_down:
+            parts.append("SHIFT")
+        return parts
+
     def process(
         self,
         vk_code: int,
@@ -175,17 +186,19 @@ class WinKeyState:
                 return False, None
             token = vk_to_key_token(vk_code)
             if token is not None:
-                parts = ["RWIN" if self.win_down_vk == VK_RWIN else "WIN"]
-                if self.ctrl_down:
-                    parts.append("CTRL")
-                if self.alt_down:
-                    parts.append("ALT")
-                if self.shift_down:
-                    parts.append("SHIFT")
-                parts.append(token)
+                win_mod = "RWIN" if self.win_down_vk == VK_RWIN else "WIN"
+                parts = [win_mod, *self._active_modifiers(), token]
                 self.combo_sent = True
                 self.suppressed_combo_vks.add(vk_code)
                 return True, {"combo": "+".join(parts)}
+            return True, None
+
+        if vk_code == VK_SNAPSHOT:
+            if is_down:
+                self.suppressed_combo_vks.add(vk_code)
+                mods = self._active_modifiers()
+                payload = {"combo": "+".join([*mods, "PRINTSCREEN"])} if mods else {"key": "PRINTSCREEN"}
+                return True, payload
             return True, None
 
         return False, None
@@ -346,7 +359,7 @@ def run_live_key_loop(
     worker.start()
 
     console.print("Live key forwarding active. External commands stream here automatically.")
-    win_hint = "/Win" if win_hook_active else ""
+    win_hint = "/Win/PrtSc" if win_hook_active else ""
     console.print(
         f"Arrows/Enter/Tab/Esc/Backspace{win_hint}/F1-F12/Ctrl+C forwarded. Press [bold]Ctrl+][/bold] to exit.\n"
     )
