@@ -167,7 +167,11 @@ def run(
         logger.error("Could not auto-detect CH340 COM port. Pass --port COMx.")
         raise typer.Exit(code=1)
 
-    bridge = SerialBridge(com_port)
+    try:
+        bridge = SerialBridge(com_port)
+    except ProtocolError as exc:
+        logger.error("%s", exc)
+        raise typer.Exit(code=1)
     events = EventLog()
     io_lock = threading.Lock() if live else None
     app = create_app(bridge, events, io_lock=io_lock)

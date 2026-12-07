@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from typer.testing import CliRunner
+import serial
 
 from cli import hid_bridge, send_keys
 from cli.protocol import (
@@ -215,6 +216,17 @@ class CliAndDaemonTests(unittest.TestCase):
         self.assertIn("[CHAR_DELAY:5ms]", items[0]["message"])
         self.assertIn("bootcfg [ENTER]", items[0]["message"])
         self.assertIn("[COMBO:CTRL+ALT+DEL]", items[0]["message"])
+
+    def test_serial_bridge_wraps_port_access_error_cleanly(self) -> None:
+        with patch("cli.protocol.serial.Serial", side_effect=serial.SerialException("Access is denied")):
+            with self.assertRaises(ProtocolError) as ctx:
+                SerialBridge("COM9")
+        self.assertIn("COM9", str(ctx.exception))
+        self.assertIn("already using it", str(ctx.exception))
+
+        with patch("cli.hid_bridge.SerialBridge", side_effect=ProtocolError("port busy")):
+            res = self.runner.invoke(hid_bridge.cli, ["--port", "COM9"])
+        self.assertEqual(res.exit_code, 1)
 
 
 if __name__ == "__main__":

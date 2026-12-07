@@ -160,7 +160,13 @@ class SerialBridge:
     def __init__(self, port: str, baud: int = BAUD_RATE) -> None:
         self.port = port
         self._lock = threading.Lock()
-        self._ser = serial.Serial(port, baud, timeout=0.5)
+        try:
+            self._ser = serial.Serial(port, baud, timeout=0.5)
+        except serial.SerialException as exc:
+            raise ProtocolError(
+                f"Could not open serial port {port}: {exc} "
+                "(is hid-bridge or another serial monitor already using it?)"
+            ) from exc
         self._ser.reset_input_buffer()
         self._char_delay_ms = DEFAULT_CHAR_DELAY_MS
 
