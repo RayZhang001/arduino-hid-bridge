@@ -88,7 +88,7 @@ To avoid COM port conflicts when using interactive typing and `hid-send` at the 
 ```powershell
 uv run hid-bridge --live
 ```
-*(Press `Ctrl+]` to exit; external `hid-send` commands stream into the same terminal.)*
+*(Press `Ctrl+]` to exit; external `hid-send` commands stream into the same terminal. Physical `Win` and `Win+<key>` shortcuts are intercepted while the terminal has focus so they forward cleanly without opening the local Start Menu.)*
 
 **Two-terminal mode:**
 1. Start the shared FastAPI serial bridge in one terminal *(press `Ctrl+C`, `Ctrl+]`, or `q` to stop)*:

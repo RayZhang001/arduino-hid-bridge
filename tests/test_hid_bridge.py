@@ -247,6 +247,31 @@ class CliAndDaemonTests(unittest.TestCase):
         self.assertEqual(res_bridge.exit_code, 2)
         self.assertEqual(res_live.exit_code, 2)
 
+    def test_win_key_state_forwards_win_and_win_combos(self) -> None:
+        state = live_console.WinKeyState()
+
+        # Standalone LWIN tap while focused: suppress locally and emit {"key": "WIN"} on release
+        self.assertEqual(state.process(0x5B, True, False, True), (True, None))
+        self.assertEqual(state.process(0x5B, False, False, True), (True, {"key": "WIN"}))
+
+        # RWIN + r combo: emit WIN+r combo, suppress 'r' up/down, and do not emit standalone RWIN
+        self.assertEqual(state.process(0x5C, True, False, True), (True, None))
+        self.assertEqual(state.process(0x52, True, False, True), (True, {"combo": "RWIN+r"}))
+        self.assertEqual(state.process(0x52, False, False, True), (True, None))
+        self.assertEqual(state.process(0x5C, False, False, True), (True, None))
+
+        # LWIN + SHIFT + F4 combo
+        self.assertEqual(state.process(0x5B, True, False, True), (True, None))
+        self.assertEqual(state.process(0xA0, True, False, True), (False, None))
+        self.assertEqual(state.process(0x73, True, False, True), (True, {"combo": "WIN+SHIFT+F4"}))
+        self.assertEqual(state.process(0x73, False, False, True), (True, None))
+        self.assertEqual(state.process(0xA0, False, False, True), (False, None))
+        self.assertEqual(state.process(0x5B, False, False, True), (True, None))
+
+        # Unfocused or injected keys are never suppressed or forwarded
+        self.assertEqual(state.process(0x5B, True, True, True), (False, None))
+        self.assertEqual(state.process(0x5B, True, False, False), (False, None))
+
 
 if __name__ == "__main__":
     unittest.main()
