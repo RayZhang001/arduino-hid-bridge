@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pro Micro ↔ NodeMCU (ESP-12F) Wiring Diagram</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    .silk { font-family: 'Chakra Petch', sans-serif; fill: #eef2f6; font-weight: 700; user-select: none; }
+    .mono { font-family: 'JetBrains Mono', monospace; user-select: none; }
+    .interactive { cursor: pointer; transition: opacity .12s ease; }
+    .interactive:hover { opacity: .82; }
+    .tt { pointer-events: none; transition: opacity .1s ease, transform .1s ease; }
+    .tt.on { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body class="min-h-screen bg-black text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6 select-none">
+  <h1 class="font-sans font-bold text-lg text-center mb-0.5">Pro Micro (ATmega32U4) ↔ NodeMCU V3 (ESP-12F) Wiring</h1>
+  <p id="subtitle" class="font-sans text-xs text-slate-400 text-center mb-3">Single-cable USB power + UART with 10 kΩ / 20 kΩ voltage divider (<code>Serial.swap()</code> on ESP8266) · Hover wires, resistors, or pins</p>
+
+  <!-- Divider Option Tabs -->
+  <div role="tablist" class="inline-flex rounded-lg bg-slate-900 border border-slate-700 p-1 mb-3 font-mono text-xs">
+    <button id="tab-10k" role="tab" aria-selected="true" onclick="setMode('10k')"
+            class="px-3.5 py-1.5 rounded-md font-bold transition bg-sky-600 text-white">10 kΩ + 20 kΩ (2 resistors)</button>
+    <button id="tab-1k" role="tab" aria-selected="false" onclick="setMode('1k')"
+            class="px-3.5 py-1.5 rounded-md font-bold transition text-slate-300 hover:text-white">1 kΩ + 2×1 kΩ (3 resistors · stiff)</button>
+  </div>
+
+  <div class="w-full max-w-6xl relative">
+    <!-- Unified flat SVG canvas on solid black background -->
+    <svg id="scene" viewBox="0 0 1200 650" class="w-full h-auto" xmlns="http://www.w3.org/2000/svg">
+
+      <!-- === 1. PRO MICRO (LEFT, FLAT SVG, transform translate(28, 120) scale(0.60)) === -->
+      <!-- Native coordinates: PCB (72,28) 896x424; pad cx = 248 + i*62; top cy=56, bot cy=424 -->
+      <g id="pro-micro" transform="translate(28, 150) scale(0.58)">
+        <text x="640" y="486" class="mono" fill="#94a3b8" font-size="22" font-weight="700" text-anchor="middle">PRO MICRO (ATmega32U4 · 5V / 16MHz)</text>
+        <!-- PCB substrate -->
+        <rect x="72" y="28" width="896" height="424" rx="4" fill="#0b4e8c" stroke="#1b74c4" stroke-width="2" />
+        <text x="945" y="242" class="silk" font-size="37" text-anchor="middle" transform="rotate(-90 945 242)">Pro Micro</text>
+        <text x="145" y="93" class="silk" font-size="25" text-anchor="middle">USB1</text>
+        <!-- J1 Jumper -->
+        <g class="interactive" data-t="J1 Solder Jumper" data-d="Open: VCC from 5V LDO. Bridged: VCC tied directly to USB 5V (VBUS) on 5V/16MHz boards.">
+          <text x="184" y="384" class="silk" font-size="23" text-anchor="middle">J1</text>
+          <rect x="163" y="392" width="44" height="50" rx="4" fill="none" stroke="#f3f7fb" stroke-width="3" />
+          <rect x="171" y="401" width="28" height="12" rx="1.5" fill="#cbd5e1" />
+          <rect x="171" y="421" width="28" height="12" rx="1.5" fill="#cbd5e1" />
+        </g>
+        <!-- Mounting hole -->
+        <circle cx="106" cy="418" r="18" fill="#000000" stroke="#1872be" stroke-width="2" />
+        <!-- Large SMDs -->
+        <g class="interactive" data-t="Tantalum Cap (10 µF)" data-d="Polarized bulk filter capacitor on regulator rail.">
+          <rect x="392" y="126" width="84" height="44" rx="3" fill="#e37122" />
+          <rect x="392" y="126" width="15" height="44" rx="2" fill="#f7a052" opacity="0.7" />
+          <text x="441" y="153" class="mono" fill="#7c2d12" font-size="14" font-weight="700" text-anchor="middle">106A</text>
+        </g>
+        <g class="interactive" data-t="Tantalum Cap (10 µF)" data-d="Polarized bulk filter capacitor on VCC rail.">
+          <rect x="392" y="310" width="84" height="44" rx="3" fill="#e37122" />
+          <rect x="392" y="310" width="15" height="44" rx="2" fill="#f7a052" opacity="0.7" />
+          <text x="441" y="337" class="mono" fill="#7c2d12" font-size="14" font-weight="700" text-anchor="middle">106A</text>
+        </g>
+        <!-- PTC polyfuse -->
+        <g class="interactive" data-t="PTC Polyfuse (4)" data-d="Self-resetting ~500mA overcurrent fuse on USB 5V rail.">
+          <rect x="336" y="198" width="42" height="84" rx="4" fill="#cbd5e1" />
+          <rect x="336" y="208" width="42" height="64" rx="2" fill="#e5c878" />
+          <rect x="336" y="223" width="42" height="34" fill="#3a3934" />
+          <text x="357" y="247" class="mono" fill="#e5c878" font-size="20" font-weight="700" text-anchor="middle">4</text>
+        </g>
+        <!-- Regulator 48MD -->
+        <g class="interactive" data-t="Voltage Regulator (48MD)" data-d="5V LDO regulator (steps RAW down to 5V).">
+          <rect x="400" y="219" width="68" height="42" rx="2.5" fill="#222529" stroke="#44484f" stroke-width="1" />
+          <text x="434" y="245" class="mono" fill="#9ca3af" font-size="15" font-weight="700" text-anchor="middle" transform="rotate(180 434 240)">48MD</text>
+        </g>
+        <!-- Crystal 16MHz -->
+        <g class="interactive" data-t="16.000 MHz Crystal" data-d="Precision clock reference for ATmega32U4 USB timing.">
+          <rect x="805" y="182" width="74" height="116" rx="6" fill="#d9cfb8" stroke="#8a7e68" stroke-width="1.5" />
+          <rect x="811" y="188" width="62" height="104" rx="5" fill="#c4bdb2" />
+          <text x="842" y="243" class="mono" fill="#4b5563" font-size="15" font-weight="700" text-anchor="middle" transform="rotate(-90 842 240)">16.000</text>
+        </g>
+        <!-- Rotated ATmega32U4 -->
+        <g class="interactive" transform="translate(622 238) rotate(-45)" data-t="ATmega32U4-MU" data-d="8-bit AVR MCU with native full-speed USB HID. Serial1 is on TX0 (D1) and RX1 (D0).">
+          <g id="pm-mcu-leads"></g>
+          <rect x="-74" y="-74" width="148" height="148" rx="4" fill="#222529" stroke="#484c52" stroke-width="1.2" />
+          <text x="0" y="-26" class="silk" fill="#9ca3af" font-size="19" text-anchor="middle">ATMEL</text>
+          <text x="0" y="-2" class="mono" fill="#9ca3af" font-size="16" font-weight="700" text-anchor="middle">MEGA32U4</text>
+          <text x="0" y="20" class="mono" fill="#9ca3af" font-size="13" text-anchor="middle">-MU PH</text>
+          <text x="0" y="42" class="mono" fill="#6b7280" font-size="12" text-anchor="middle">2118E</text>
+        </g>
+        <!-- USB-C Shell -->
+        <g class="interactive" data-t="USB-C Receptacle (USB1)" data-d="Only USB cable plugged into the PC — powers both Pro Micro and NodeMCU via VCC → VIN.">
+          <path d="M36 114 H206 Q214 114 214 122 V326 Q214 334 206 334 H36 Q30 334 30 326 V122 Q30 114 36 114 Z" fill="#b0b5ba" stroke="#555759" stroke-width="2" />
+          <ellipse cx="155" cy="180" rx="8" ry="13" fill="#47484a" />
+          <ellipse cx="155" cy="268" rx="8" ry="13" fill="#47484a" />
+        </g>
+        <!-- Header pads populated by JS -->
+        <g id="pm-pins"></g>
+      </g>
+
+      <!-- === 2. NODEMCU V3 (RIGHT, FLAT SVG, transform translate(835, 36) scale(0.95)) === -->
+      <!-- Native coordinates: PCB (20,20) 304x570; leftPins x=34, rightPins x=310, cy=124 + i*25.4 -->
+      <g id="nodemcu" transform="translate(835, 36) scale(0.95)">
+        <text x="172" y="2" class="mono" fill="#94a3b8" font-size="13" font-weight="700" text-anchor="middle">NODEMCU V3 (ESP-12F · 3.3V LOGIC)</text>
+        <rect x="20" y="20" width="304" height="570" rx="6" fill="#1c1f24" stroke="#334155" stroke-width="1.5" />
+        <text x="288" y="84" class="silk" font-size="13" text-anchor="middle">Ver 0.1</text>
+        <!-- ESP-12F Metal Shield -->
+        <g class="interactive" data-t="ESP-12F (ESP8266EX)" data-d="3.3V Wi-Fi MCU. Calls Serial.swap() to move UART0 to D8 (TX) and D7 (RX).">
+          <rect x="92" y="92" width="160" height="160" rx="4" fill="#c7ced6" stroke="#8a929b" stroke-width="1.2" />
+          <text x="172" y="152" class="mono" fill="#334155" font-size="15" font-weight="700" text-anchor="middle">ESP-12F</text>
+          <text x="172" y="172" class="mono" fill="#475569" font-size="11" text-anchor="middle">ESP8266MOD</text>
+          <text x="172" y="190" class="mono" fill="#475569" font-size="10" text-anchor="middle">3.3V Wi-Fi</text>
+        </g>
+        <!-- PCB Antenna -->
+        <path d="M108 82 V40 H126 V70 H144 V40 H162 V70 H180 V40 H198 V70 H216 V40 H234 V82" fill="none" stroke="#cfa44a" stroke-width="5" stroke-linejoin="miter" />
+        <!-- AMS1117 3.3 -->
+        <g class="interactive" data-t="AMS1117-3.3 Regulator" data-d="Steps 5V from VIN down to 3.3V for the ESP-12F.">
+          <rect x="148" y="314" width="60" height="44" rx="2" fill="#2b3038" stroke="#4b5563" />
+          <text x="178" y="340" class="mono" fill="#cbd5e1" font-size="9" font-weight="700" text-anchor="middle">AMS1117</text>
+        </g>
+        <!-- CH340G -->
+        <g class="interactive" data-t="CH340G USB-Serial" data-d="Disconnected from ESP8266 UART0 after Serial.swap() moves UART to D7/D8.">
+          <rect x="92" y="445" width="98" height="34" rx="2" fill="#2b3038" stroke="#4b5563" />
+          <text x="141" y="466" class="mono" fill="#9ca3af" font-size="10" font-weight="700" text-anchor="middle">CH340G</text>
+        </g>
+        <!-- Micro-USB bottom -->
+        <rect x="130" y="556" width="84" height="44" rx="3" fill="#b8c0c8" stroke="#64748b" stroke-width="1.2" />
+        <text x="172" y="582" class="mono" fill="#334155" font-size="9" font-weight="700" text-anchor="middle">USB</text>
+        <!-- Header pads populated by JS -->
+        <g id="nm-pins"></g>
+        <g id="nm-holes"></g>
+      </g>
+
+      <!-- === 3. SHARED WIRES & SWITCHABLE VOLTAGE DIVIDER === -->
+      <g id="wires"></g>
+      <g id="divider-layer"></g>
+    </svg>
+  </div>
+
+  <!-- Compact Pin-to-Pin Table -->
+  <div class="w-full max-w-4xl mt-3 overflow-x-auto">
+    <table class="w-full text-xs mono border border-slate-800 bg-slate-950/80 rounded">
+      <thead class="bg-slate-900 text-slate-300">
+        <tr>
+          <th class="px-3 py-1.5 text-left">Wire</th>
+          <th class="px-3 py-1.5 text-left">Pro Micro (5 V)</th>
+          <th class="px-3 py-1.5 text-left">Intermediate</th>
+          <th class="px-3 py-1.5 text-left">NodeMCU ESP-12F (3.3 V)</th>
+          <th class="px-3 py-1.5 text-left">Notes</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800 text-slate-200">
+        <tr><td class="px-3 py-1 text-red-400 font-bold">Red</td><td class="px-3 py-1">RAW (~4.55 V)</td><td class="px-3 py-1">Direct</td><td class="px-3 py-1">VIN</td><td class="px-3 py-1 text-slate-400">Bypasses Pro Micro 48MD LDO (avoids AMS1117-3.3 dropout from 4.33 V on VCC)</td></tr>
+        <tr><td class="px-3 py-1 text-slate-400 font-bold">Gray</td><td class="px-3 py-1">GND</td><td class="px-3 py-1">Direct</td><td class="px-3 py-1">G (left rail)</td><td class="px-3 py-1 text-slate-400">Common ground reference</td></tr>
+        <tr><td class="px-3 py-1 text-emerald-400 font-bold">Green</td><td class="px-3 py-1">RX1 (D0)</td><td class="px-3 py-1">Direct</td><td class="px-3 py-1">D8 (GPIO15)</td><td class="px-3 py-1 text-slate-400">3.3 V TX → 5 V RX (safe directly)</td></tr>
+        <tr><td class="px-3 py-1 text-amber-400 font-bold">Amber</td><td class="px-3 py-1">TX0 (D1)</td><td id="tbl-r1" class="px-3 py-1 text-amber-300">R1: 10 kΩ series</td><td class="px-3 py-1">D7 (GPIO13)</td><td id="tbl-r1-note" class="px-3 py-1 text-slate-400">Top leg of divider (5 V → 3.33 V)</td></tr>
+        <tr><td class="px-3 py-1 text-sky-400 font-bold">Blue</td><td class="px-3 py-1">—</td><td id="tbl-r2" class="px-3 py-1 text-sky-300">R2: 20 kΩ to G</td><td class="px-3 py-1">D7 node → G</td><td id="tbl-r2-note" class="px-3 py-1 text-slate-400">Bottom leg of divider (20 / (10 + 20))</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Compact Power Note -->
+  <div class="w-full max-w-4xl mt-2.5 px-3.5 py-2 rounded border border-red-900/70 bg-red-950/30 font-sans text-[11.5px] text-slate-300 leading-snug">
+    <strong class="text-red-300">Why <code>RAW → VIN</code> instead of <code>VCC → VIN</code>:</strong>
+    With <code>J1</code> open on the Pro Micro, <code>VCC</code> passes through the onboard <code>48MD</code> LDO and measured only <code>4.33–4.39 V</code> at NodeMCU <code>VIN–G</code>—at/below the <code>AMS1117-3.3</code> dropout floor (~<code>4.4–4.6 V</code>), causing slow Wi-Fi boot and brownout retries during TX bursts. Tapping <code>RAW</code> bypasses the <code>48MD</code> LDO with zero soldering, raising <code>VIN–G</code> to <strong><code>4.55 V</code></strong> for fast, reliable startup.
+  </div>
+
+  <!-- Floating Tooltip -->
+  <div id="tt" class="tt fixed opacity-0 translate-y-1 z-50 max-w-[300px] px-3 py-2 bg-slate-900/95 border border-sky-400/70 rounded-lg shadow-2xl font-sans text-xs text-slate-200"></div>
+
+  <script>
+    const NS = "http://www.w3.org/2000/svg";
+    const el = (tag, attrs = {}, parent = null) => {
+      const node = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      if (parent) parent.appendChild(node);
+      return node;
+    };
+
+    // Coordinate helpers converting board-local coords to #scene viewBox coords
+    const pmPt = (x, y) => [28 + x * 0.58, 150 + y * 0.58];
+    const nmPt = (x, y) => [835 + x * 0.95, 36 + y * 0.95];
+
+    // Pro Micro QFN leads
+    const pmLeads = document.getElementById("pm-mcu-leads");
+    for (let i = 0; i < 11; i++) {
+      const p = -55 + i * 11;
+      el("rect", { x: p - 2.3, y: -84, width: 4.6, height: 12, rx: 1, fill: "#cbd5e1" }, pmLeads);
+      el("rect", { x: p - 2.3, y: 72,  width: 4.6, height: 12, rx: 1, fill: "#cbd5e1" }, pmLeads);
+      el("rect", { x: -84, y: p - 2.3, width: 12, height: 4.6, rx: 1, fill: "#cbd5e1" }, pmLeads);
+      el("rect", { x: 72,  y: p - 2.3, width: 12, height: 4.6, rx: 1, fill: "#cbd5e1" }, pmLeads);
+    }
+
+    // Pro Micro pads (highlight wired ones)
+    const pmTop = ["RAW","GND","RST","VCC","A3","A2","A1","A0","15","14","16","10"];
+    const pmBot = ["TX0","RX1","GND","GND","2","3","4","5","6","7","8","9"];
+    const pmWiredTop = { 0: "#ef4444", 1: "#94a3b8" };
+    const pmWiredBot = { 0: "#f59e0b", 1: "#22c55e" };
+    const pmLayer = document.getElementById("pm-pins");
+    const drawPmRow = (arr, cy, labelY, wiredMap) => {
+      arr.forEach((lbl, i) => {
+        const cx = 248 + i * 62;
+        const wc = wiredMap[i];
+        const g = el("g", { class: "interactive", "data-t": `Pro Micro: ${lbl}`, "data-d": wc ? "Wired in this connection diagram." : "Unused in this wiring." }, pmLayer);
+        el("circle", { cx, cy, r: 22, fill: wc || "#cbd5e1", stroke: wc ? "#ffffff" : "#5c6773", "stroke-width": wc ? 3 : 1.2 }, g);
+        el("circle", { cx, cy, r: 12, fill: "#0f172a" }, g);
+        const t = el("text", { x: cx, y: labelY, class: "silk", "font-size": lbl.length > 2 ? 21 : 23, "text-anchor": "middle" }, g);
+        t.textContent = lbl;
+      });
+    };
+    drawPmRow(pmTop, 56, 102, pmWiredTop);
+    drawPmRow(pmBot, 424, 390, pmWiredBot);
+
+    // NodeMCU mounting holes
+    const nmHoles = document.getElementById("nm-holes");
+    [[44,44],[300,44],[44,566],[300,566]].forEach(([cx, cy]) => {
+      el("circle", { cx, cy, r: 18, fill: "#b8c0c8" }, nmHoles);
+      el("circle", { cx, cy, r: 13, fill: "#000000", stroke: "#64748b", "stroke-width": 1 }, nmHoles);
+    });
+
+    // NodeMCU pins
+    const nmLeft = ["A0","G","VU","S3","S2","S1","SC","S0","SK","G","3V","EN","RST","G","VIN"];
+    const nmRight = ["D0","D1","D2","D3","D4","3V","G","D5","D6","D7","D8","RX","TX","G","3V"];
+    const nmWiredL = { 13: "#94a3b8", 14: "#ef4444" };
+    const nmWiredR = { 9: "#f59e0b", 10: "#22c55e", 13: "#38bdf8" };
+    const nmLayer = document.getElementById("nm-pins");
+    const drawNmCol = (arr, cx, lx, anchor, wiredMap) => {
+      arr.forEach((lbl, i) => {
+        const cy = 124 + i * 25.4;
+        const wc = wiredMap[i];
+        const g = el("g", { class: "interactive", "data-t": `NodeMCU: ${lbl}`, "data-d": wc ? "Wired in this connection diagram." : "Unused in this wiring." }, nmLayer);
+        el("circle", { cx, cy, r: 9.5, fill: wc || "#b8c0c8", stroke: wc ? "#ffffff" : "none", "stroke-width": wc ? 1.8 : 0 }, g);
+        el("circle", { cx, cy, r: 4.8, fill: "#0f172a" }, g);
+        const t = el("text", { x: lx, y: cy + 4.5, class: "silk", "font-size": 12.5, "text-anchor": anchor }, g);
+        t.textContent = lbl;
+      });
+    };
+    drawNmCol(nmLeft, 34, 50, "start", nmWiredL);
+    drawNmCol(nmRight, 310, 294, "end", nmWiredR);
+
+    // Draw an axial 5-band 1% resistor horizontally or vertically
+    const drawResistor = (parent, cx, cy, vertical, bands, label, val, desc) => {
+      const g = el("g", {
+        class: "interactive",
+        "data-t": `${label} (${val})`,
+        "data-d": desc,
+        transform: `translate(${cx} ${cy}) rotate(${vertical ? 90 : 0})`
+      }, parent);
+      el("line", { x1: -34, y1: 0, x2: 34, y2: 0, stroke: "#cbd5e1", "stroke-width": 3 }, g);
+      el("rect", { x: -24, y: -9, width: 48, height: 18, rx: 5, fill: "#38bdf8", stroke: "#0284c7", "stroke-width": 1.2 }, g);
+      const bx = [-17, -9, -1, 7, 15];
+      bands.forEach((c, idx) => el("rect", { x: bx[idx], y: -9, width: 4, height: 18, fill: c }, g));
+      if (vertical) {
+        const tg = el("g", { transform: `rotate(-90 0 0)` }, g);
+        const t1 = el("text", { x: -16, y: -2, class: "mono", fill: "#f8fafc", "font-size": 11, "font-weight": 700, "text-anchor": "end" }, tg);
+        t1.textContent = label;
+        const t2 = el("text", { x: -16, y: 12, class: "mono", fill: "#38bdf8", "font-size": 10.5, "font-weight": 700, "text-anchor": "end" }, tg);
+        t2.textContent = val;
+      } else {
+        const t1 = el("text", { x: 0, y: -15, class: "mono", fill: "#f8fafc", "font-size": 11.5, "font-weight": 700, "text-anchor": "middle" }, g);
+        t1.textContent = `${label} · ${val}`;
+      }
+    };
+
+    const wLayer = document.getElementById("wires");
+    const wire = (d, color, title, desc) => {
+      const p = el("path", {
+        d, fill: "none", stroke: color, "stroke-width": 4,
+        "stroke-linecap": "round", "stroke-linejoin": "round",
+        class: "interactive", "data-t": title, "data-d": desc
+      }, wLayer);
+      return p;
+    };
+
+    // Exact endpoint coordinates in #scene space
+    const pmGnd = pmPt(248 + 1 * 62, 56);   // top GND
+    const pmRaw = pmPt(248 + 0 * 62, 56);   // top RAW
+    const pmTx0 = pmPt(248 + 0 * 62, 424);  // bot TX0
+    const pmRx1 = pmPt(248 + 1 * 62, 424);  // bot RX1
+
+    const nmG_L = nmPt(34, 124 + 13 * 25.4);  // left G
+    const nmVin = nmPt(34, 124 + 14 * 25.4);  // left VIN
+    const nmD7  = nmPt(310, 124 + 9 * 25.4);  // right D7
+    const nmD8  = nmPt(310, 124 + 10 * 25.4); // right D8
+    const nmG_R = nmPt(310, 124 + 13 * 25.4); // right G
+
+    // 1. RAW (~4.55V) -> VIN (Red, outer upper track so it doesn't cross GND)
+    wire(
+      `M ${pmRaw[0]} ${pmRaw[1]} V 64 H 780 V ${nmVin[1]} H ${nmVin[0]}`,
+      "#ef4444",
+      "Power: RAW (~4.55 V) → VIN",
+      "Bypasses Pro Micro's onboard 48MD LDO (J1 open). Gives 4.55 V at VIN–G vs. 4.33–4.39 V on VCC, keeping AMS1117-3.3 above its dropout floor during Wi-Fi TX bursts."
+    );
+
+    // 2. GND -> G left rail (Gray, inner upper track)
+    wire(
+      `M ${pmGnd[0]} ${pmGnd[1]} V 96 H 812 V ${nmG_L[1]} H ${nmG_L[0]}`,
+      "#94a3b8",
+      "Ground: GND → G",
+      "Common 0 V reference between Pro Micro and NodeMCU."
+    );
+
+    // 3. RX1 (D0) <- D8 (GPIO15) (Green, direct 3.3V -> 5V safe)
+    wire(
+      `M ${pmRx1[0]} ${pmRx1[1]} V 530 H 760 V 618 H 1164 V ${nmD8[1]} H ${nmD8[0]}`,
+      "#22c55e",
+      "UART: RX1 (D0) ← D8 (GPIO15)",
+      "ESP8266 3.3 V TX connects directly to Pro Micro 5 V RX1 (Serial.swap() moves TX to D8)."
+    );
+
+    // 4. TX0 (D1) -> R1 -> Junction node -> D7 (GPIO13) & R2 -> G (switchable by tab)
+    const jx = 718, jy = 492;
+    const divLayer = document.getElementById("divider-layer");
+    const wireTo = (parent, d, color, title, desc) => el("path", {
+      d, fill: "none", stroke: color, "stroke-width": 4,
+      "stroke-linecap": "round", "stroke-linejoin": "round",
+      class: "interactive", "data-t": title, "data-d": desc
+    }, parent);
+
+    // Wire labels in clear open spaces (static)
+    const addLbl = (x, y, txt, color, anchor = "middle") => {
+      const t = el("text", { x, y, class: "mono", fill: color, "font-size": 10.5, "font-weight": 700, "text-anchor": anchor }, wLayer);
+      t.textContent = txt;
+    };
+    addLbl(560, 56, "RAW (~4.55V) → VIN", "#ef4444");
+    addLbl(560, 88, "GND → G", "#94a3b8");
+    addLbl(430, 523, "RX1 ← D8 (3.3V direct)", "#22c55e");
+
+    // Floating Tooltip
+    const tt = document.getElementById("tt");
+    const pos = e => {
+      const p = 14, w = tt.offsetWidth, h = tt.offsetHeight;
+      let x = e.clientX + p, y = e.clientY + p;
+      if (x + w > innerWidth - 8) x = e.clientX - w - p;
+      if (y + h > innerHeight - 8) y = e.clientY - h - p;
+      tt.style.left = Math.max(8, x) + "px";
+      tt.style.top = Math.max(8, y) + "px";
+    };
+    const bindTips = root => {
+      root.querySelectorAll(".interactive").forEach(item => {
+        item.addEventListener("mouseenter", e => {
+          tt.innerHTML = `<b class="block text-sky-400 font-mono text-[11.5px] mb-0.5">${item.dataset.t}</b>${item.dataset.d}`;
+          tt.classList.add("on");
+          pos(e);
+        });
+        item.addEventListener("mousemove", pos);
+        item.addEventListener("mouseleave", () => tt.classList.remove("on"));
+      });
+    };
+    bindTips(document);
+
+    const B_10K = ["#7c2d12","#0f172a","#0f172a","#ef4444","#7c2d12"]; // Brown-Black-Black-Red-Brown
+    const B_20K = ["#ef4444","#0f172a","#0f172a","#ef4444","#7c2d12"]; // Red-Black-Black-Red-Brown
+    const B_1K  = ["#7c2d12","#0f172a","#0f172a","#7c2d12","#7c2d12"]; // Brown-Black-Black-Brown-Brown
+
+    window.setMode = mode => {
+      const is1k = mode === "1k";
+      // Toggle tab styling
+      const t10 = document.getElementById("tab-10k"), t1 = document.getElementById("tab-1k");
+      t10.setAttribute("aria-selected", String(!is1k));
+      t1.setAttribute("aria-selected", String(is1k));
+      t10.className = "px-3.5 py-1.5 rounded-md font-bold transition " + (!is1k ? "bg-sky-600 text-white" : "text-slate-300 hover:text-white");
+      t1.className  = "px-3.5 py-1.5 rounded-md font-bold transition " + (is1k  ? "bg-sky-600 text-white" : "text-slate-300 hover:text-white");
+
+      // Update subtitle & table
+      document.getElementById("subtitle").innerHTML = is1k
+        ? 'Single-cable USB power + UART with 1 kΩ + 2×1 kΩ stiff divider (<code>Serial.swap()</code> on ESP8266) · Hover wires, resistors, or pins'
+        : 'Single-cable USB power + UART with 10 kΩ / 20 kΩ voltage divider (<code>Serial.swap()</code> on ESP8266) · Hover wires, resistors, or pins';
+      document.getElementById("tbl-r1").textContent = is1k ? "R1: 1 kΩ series" : "R1: 10 kΩ series";
+      document.getElementById("tbl-r1-note").textContent = is1k ? "Top leg (5 V → 3.33 V, R_th = 667 Ω)" : "Top leg of divider (5 V → 3.33 V, R_th = 6.67 kΩ)";
+      document.getElementById("tbl-r2").textContent = is1k ? "R2a + R2b: 1 kΩ + 1 kΩ in series" : "R2: 20 kΩ to G";
+      document.getElementById("tbl-r2-note").textContent = is1k ? "2 kΩ total pull-down (~1.67 mA, crisp at 115200)" : "Bottom leg (~0.17 mA; best at 19200 baud)";
+
+      // Redraw divider layer cleanly
+      divLayer.innerHTML = "";
+      wireTo(divLayer, `M ${pmTx0[0]} ${pmTx0[1]} V ${jy} H 640`, "#f59e0b",
+        `UART: TX0 (D1) → R1 (${is1k ? "1 kΩ" : "10 kΩ"})`,
+        `Pro Micro 5 V TX feeds the top leg (R1 = ${is1k ? "1 kΩ" : "10 kΩ"}) of the voltage divider.`);
+      wireTo(divLayer, `M 708 ${jy} H 742 V 634 H 1184 V ${nmD7[1]} H ${nmD7[0]}`, "#f59e0b",
+        "Divider Node (3.33 V) → D7",
+        "Stepped-down 3.33 V signal routed into ESP8266 D7 (GPIO13, Serial.swap() RX).");
+
+      if (!is1k) {
+        wireTo(divLayer, `M ${jx} ${jy} V 526`, "#38bdf8",
+          "Divider Tap (3.33 V) → R2 (20 kΩ)",
+          "Bottom pull-down leg of the voltage divider connects from the D7 junction node through 20 kΩ to GND.");
+        wireTo(divLayer, `M ${jx} 594 V 606 H 1152 V ${nmG_R[1]} H ${nmG_R[0]}`, "#38bdf8",
+          "R2 Bottom → NodeMCU G (GND)",
+          "Completes the voltage divider to ground (5 V × 20 / (10 + 20) = 3.33 V).");
+        el("circle", { cx: jx, cy: jy, r: 5.5, fill: "#f59e0b", stroke: "#ffffff", "stroke-width": 1.5, class: "interactive",
+          "data-t": "3.33 V Divider Node (D7)", "data-d": "Midpoint between R1 (10 kΩ) and R2 (20 kΩ): 5 V × 20/(10+20) = 3.33 V · R_th = 6.67 kΩ." }, divLayer);
+        drawResistor(divLayer, 674, jy, false, B_10K, "R1", "10 kΩ",
+          "5-band 1%: Brown–Black–Black–Red–Brown. Series resistor between Pro Micro TX0 (5 V) and D7 node.");
+        drawResistor(divLayer, jx, 560, true, B_20K, "R2", "20 kΩ",
+          "5-band 1%: Red–Black–Black–Red–Brown. Pull-down resistor from D7 node to GND (3.33 V tap).");
+      } else {
+        // 1 kΩ + 2×1 kΩ in series (= 2 kΩ pull-down)
+        wireTo(divLayer, `M ${jx} ${jy} V 526`, "#38bdf8",
+          "Divider Tap (3.33 V) → R2a (1 kΩ)",
+          "Top half of the 2 kΩ series pull-down leg (two 1 kΩ resistors end-to-end).");
+        wireTo(divLayer, `M ${jx} 594 V 606 H 766`, "#38bdf8",
+          "R2a → R2b (Series Midpoint)",
+          "Connects the end of R2a (1 kΩ) in series to the start of R2b (1 kΩ) for 2 kΩ total to ground.");
+        wireTo(divLayer, `M 834 606 H 1152 V ${nmG_R[1]} H ${nmG_R[0]}`, "#38bdf8",
+          "R2b → NodeMCU G (GND)",
+          "Completes the 2 kΩ pull-down leg to ground (5 V × 2 / (1 + 2) = 3.33 V, ~1.67 mA).");
+        el("circle", { cx: jx, cy: jy, r: 5.5, fill: "#f59e0b", stroke: "#ffffff", "stroke-width": 1.5, class: "interactive",
+          "data-t": "3.33 V Divider Node (D7)", "data-d": "Midpoint between R1 (1 kΩ) and R2a+R2b (2 kΩ): 5 V × 2/(1+2) = 3.33 V · R_th = 667 Ω (10× stiffer)." }, divLayer);
+        drawResistor(divLayer, 674, jy, false, B_1K, "R1", "1 kΩ",
+          "5-band 1%: Brown–Black–Black–Brown–Brown. Series resistor between Pro Micro TX0 (5 V) and D7 node.");
+        drawResistor(divLayer, jx, 560, true, B_1K, "R2a", "1 kΩ",
+          "5-band 1%: Brown–Black–Black–Brown–Brown. First 1 kΩ resistor in series pull-down (with R2b = 2 kΩ total).");
+        drawResistor(divLayer, 800, 606, false, B_1K, "R2b", "1 kΩ",
+          "5-band 1%: Brown–Black–Black–Brown–Brown. Second 1 kΩ resistor in series to NodeMCU G (GND).");
+      }
+
+      // Formula annotation box in open center gap between the two boards
+      const note = el("g", { transform: "translate(612, 224)" }, divLayer);
+      el("rect", { x: 0, y: 0, width: 162, height: 120, rx: 6, fill: "#0f172a", stroke: is1k ? "#0284c7" : "#334155", "stroke-width": 1.3 }, note);
+      const line = (y, txt, fill, size = 10, bold = false) => {
+        const t = el("text", { x: 12, y, class: "mono", fill, "font-size": size, "font-weight": bold ? 700 : 500 }, note);
+        t.textContent = txt;
+      };
+      line(20, is1k ? "Stiff Divider (1k)" : "Voltage Divider", "#fbbf24", 10.5, true);
+      line(36, "TX0 (5V) → D7 (3.33V)", "#94a3b8", 9.5);
+      line(55, is1k ? "Vout = 5 × 2k / 3k" : "Vout = 5 × 20k / 30k", "#e2e8f0", 10);
+      line(71, "= 3.33 V (safe)", "#38bdf8", 10.5, true);
+      line(90, is1k ? "I = 1.67mA · Rth 667Ω" : "I = 0.17mA · Rth 6.7kΩ", "#cbd5e1", 9);
+      line(106, is1k ? "3× 1kΩ (1% 5-band)" : "10kΩ + 20kΩ (5-band)", "#64748b", 9);
+
+      bindTips(divLayer);
+    };
+
+    setMode("1k");
+  </script>
+</body>
+</html>

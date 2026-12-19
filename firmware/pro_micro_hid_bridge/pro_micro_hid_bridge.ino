@@ -8,7 +8,7 @@
 //   Serial  = USB CDC (back to whatever PC the Pro Micro USB-C is plugged into)
 //   Serial1 = Hardware UART on Pin 0 (RX1) and Pin 1 (TX1) -> connect to CH340E
 
-static const unsigned long BAUD_RATE = 115200;
+static const unsigned long BAUD_RATE = 19200;
 static const size_t MAX_LINE_LEN = 512;
 static const size_t MAX_COMBO_MODS = 5;
 static const unsigned int DEFAULT_CHAR_DELAY_MS = 4;

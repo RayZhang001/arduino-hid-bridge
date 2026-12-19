@@ -23,7 +23,13 @@ import typer
 from rich.console import Console
 from rich.logging import RichHandler
 
-from cli.protocol import DEFAULT_DAEMON_URL, ProtocolError, ensure_no_local_loopback
+from cli.protocol import (
+    DEFAULT_DAEMON_URL,
+    ProtocolError,
+    SerialBridge,
+    ensure_no_local_loopback,
+    resolve_tcp_target,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -703,6 +709,14 @@ def live(
     url: Annotated[
         str, typer.Option("--url", help="hid-bridge base URL.")
     ] = DEFAULT_DAEMON_URL,
+    tcp: Annotated[
+        str | None,
+        typer.Option("--tcp", help="Optional direct ESP8266 TCP bridge (HOST or HOST:PORT, default port 2323)."),
+    ] = None,
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="Override config.toml mode: 'ch340' or 'tcp'."),
+    ] = None,
     allow_loopback: Annotated[
         bool,
         typer.Option(
@@ -718,6 +732,26 @@ def live(
         raise typer.Exit(code=2)
 
     try:
+        tcp_target = resolve_tcp_target(mode=mode, tcp=tcp)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        raise typer.Exit(code=2)
+
+    io_lock = threading.Lock()
+    if tcp_target:
+        try:
+            bridge = SerialBridge.from_tcp(tcp_target)
+        except (ProtocolError, ValueError) as exc:
+            logger.error("%s", exc)
+            raise typer.Exit(code=1)
+        console.print(f"[green]Connected[/green] directly to {bridge.port}.")
+        try:
+            run_live_key_loop(lambda payload: bridge.execute(payload), io_lock)
+        finally:
+            bridge.close()
+        return
+
+    try:
         health = check_daemon(url)
     except Exception as exc:
         logger.error("Cannot reach hid-bridge at %s (%s). Start hid-bridge first.", url, exc)
@@ -725,7 +759,6 @@ def live(
 
     console.print(f"[green]Connected[/green] to hid-bridge ({url} -> {health.get('port')}).")
 
-    io_lock = threading.Lock()
     stop_event = threading.Event()
     start_seq = int(health.get("latest_seq", 0))
     t = threading.Thread(

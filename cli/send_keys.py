@@ -26,6 +26,7 @@ from cli.protocol import (
     SerialBridge,
     estimate_http_timeout_s,
     find_ch340_port,
+    resolve_tcp_target,
 )
 
 logging.basicConfig(
@@ -88,6 +89,14 @@ def send(
     ctx: typer.Context,
     port: Annotated[
         str | None, typer.Option("--port", help="COM port (e.g. COM9). Auto-detects CH340 if omitted.")
+    ] = None,
+    tcp: Annotated[
+        str | None,
+        typer.Option("--tcp", help="Optional ESP8266 TCP bridge (HOST or HOST:PORT, default port 2323)."),
+    ] = None,
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="Override config.toml mode: 'ch340' or 'tcp'."),
     ] = None,
     daemon_url: Annotated[
         str, typer.Option("--daemon-url", help="hid-bridge URL.")
@@ -174,20 +183,29 @@ def send(
         raise typer.Exit()
 
     bridge: SerialBridge | None = None
-    use_daemon = not direct and daemon_is_running(daemon_url)
+    try:
+        tcp_target = resolve_tcp_target(mode=mode, tcp=tcp, port=port)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        raise typer.Exit(code=2)
+    explicit_override = bool(port or tcp or mode)
+    use_daemon = not direct and not explicit_override and daemon_is_running(daemon_url)
 
     def _dispatch(payload: dict) -> dict:
         nonlocal bridge
         if use_daemon:
             return post_daemon(daemon_url, payload)
         if bridge is None:
-            resolved_port = port or find_ch340_port()
-            if not resolved_port:
-                logger.error(
-                    "Could not auto-detect serial port. Use --list-ports and pass --port COMx."
-                )
-                raise typer.Exit(code=1)
-            bridge = SerialBridge(resolved_port)
+            if tcp_target:
+                bridge = SerialBridge.from_tcp(tcp_target)
+            else:
+                resolved_port = port or find_ch340_port()
+                if not resolved_port:
+                    logger.error(
+                        "Could not auto-detect CH340 port. Use --list-ports and pass --port COMx (or --mode tcp / --tcp HOST:2323)."
+                    )
+                    raise typer.Exit(code=1)
+                bridge = SerialBridge(resolved_port)
         return {"ok": True, "responses": bridge.execute(payload)}
 
     try:

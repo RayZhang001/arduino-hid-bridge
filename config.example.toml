@@ -1,0 +1,14 @@
+# Copy to config.toml to store local bridge defaults (config.toml is gitignored).
+# mode = "ch340" or "tcp"; override per call with --mode ch340|tcp (or --port / --tcp).
+mode = "ch340"
+
+[tcp]
+host = "192.168.4.1"
+port = 2323
+
+[serial]
+baud = 19200
+# port = "COM9"
+
+[daemon]
+http_port = 8766

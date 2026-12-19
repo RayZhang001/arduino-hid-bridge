@@ -27,6 +27,7 @@ from cli.protocol import (
     SerialBridge,
     ensure_no_local_loopback,
     find_ch340_port,
+    resolve_tcp_target,
 )
 
 logging.basicConfig(
@@ -258,6 +259,14 @@ def run(
     port: Annotated[
         str | None, typer.Option("--port", help="COM port (auto-detects CH340 if omitted).")
     ] = None,
+    tcp: Annotated[
+        str | None,
+        typer.Option("--tcp", help="Optional ESP8266 TCP bridge (HOST or HOST:PORT, default port 2323)."),
+    ] = None,
+    mode: Annotated[
+        str | None,
+        typer.Option("--mode", help="Override config.toml mode: 'ch340' or 'tcp'."),
+    ] = None,
     http_port: Annotated[
         int, typer.Option("--http-port", help="Local HTTP port.")
     ] = DEFAULT_HTTP_PORT,
@@ -279,16 +288,30 @@ def run(
             logger.error("%s", exc)
             raise typer.Exit(code=2)
 
-    com_port = port or find_ch340_port()
-    if not com_port:
-        logger.error("Could not auto-detect CH340 COM port. Pass --port COMx.")
-        raise typer.Exit(code=1)
-
     try:
-        bridge = SerialBridge(com_port)
-    except ProtocolError as exc:
+        tcp_target = resolve_tcp_target(mode=mode, tcp=tcp, port=port)
+    except ValueError as exc:
         logger.error("%s", exc)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2)
+
+    if tcp_target:
+        try:
+            bridge = SerialBridge.from_tcp(tcp_target)
+        except (ProtocolError, ValueError) as exc:
+            logger.error("%s", exc)
+            raise typer.Exit(code=1)
+        target_label = bridge.port
+    else:
+        com_port = port or find_ch340_port()
+        if not com_port:
+            logger.error("Could not auto-detect CH340 COM port. Pass --port COMx (or --tcp HOST:2323).")
+            raise typer.Exit(code=1)
+        try:
+            bridge = SerialBridge(com_port)
+        except ProtocolError as exc:
+            logger.error("%s", exc)
+            raise typer.Exit(code=1)
+        target_label = com_port
     events = EventLog()
     io_lock = threading.Lock() if live else None
     app = create_app(bridge, events, io_lock=io_lock)
@@ -298,7 +321,7 @@ def run(
     # Run signal handling on the main thread so Ctrl+C/Break/q always stops promptly on Windows.
     server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
-    logger.info("HID bridge listening on http://127.0.0.1:%d -> %s", http_port, com_port)
+    logger.info("HID bridge listening on http://127.0.0.1:%d -> %s", http_port, target_label)
     server_thread = threading.Thread(target=server.run, daemon=True)
     server_thread.start()
     try:

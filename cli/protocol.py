@@ -4,20 +4,81 @@ from __future__ import annotations
 
 import base64
 import math
+import socket
 import threading
 import time
+import tomllib
+from pathlib import Path
 from typing import Any
 
 import serial
 import serial.tools.list_ports
 
-BAUD_RATE = 115200
+BAUD_RATE = 19200
 MAX_TEXT_CHUNK = 200
 DEFAULT_CHAR_DELAY_MS = 4
 MAX_CHAR_DELAY_MS = 500
 MAX_DELAY_MS = 10000
 DEFAULT_HTTP_PORT = 8766
+DEFAULT_TCP_PORT = 2323
 DEFAULT_DAEMON_URL = f"http://127.0.0.1:{DEFAULT_HTTP_PORT}"
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.toml"
+
+
+def load_config(path: Path | str | None = None) -> dict[str, Any]:
+    """Load optional config.toml via stdlib tomllib; return {} when absent."""
+    cfg_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    if not cfg_path.is_file():
+        return {}
+    with cfg_path.open("rb") as fh:
+        return tomllib.load(fh)
+
+
+def resolve_tcp_target(
+    mode: str | None = None,
+    tcp: str | None = None,
+    port: str | None = None,
+    config_path: Path | str | None = None,
+) -> str | None:
+    """Resolve transport target: returns TCP 'host:port' or None for CH340.
+
+    Precedence:
+      1. --port COMx        -> ch340
+      2. --tcp HOST[:PORT]  -> tcp (explicit endpoint)
+      3. --mode ch340|tcp   -> override config.toml `mode`
+      4. config.toml `mode` -> defaults to "ch340" when missing
+    """
+    if port and tcp:
+        raise ValueError("Pass either --port or --tcp, not both.")
+    norm_mode = mode.strip().lower() if mode is not None else None
+    if norm_mode is not None and norm_mode not in ("ch340", "tcp"):
+        raise ValueError(f"Invalid --mode {mode!r} (expected 'ch340' or 'tcp').")
+    if port and norm_mode == "tcp":
+        raise ValueError("Cannot combine --port with --mode tcp.")
+    if tcp and norm_mode == "ch340":
+        raise ValueError("Cannot combine --tcp with --mode ch340.")
+    if port:
+        return None
+    if tcp:
+        return tcp
+
+    cfg = load_config(config_path)
+    effective_mode = norm_mode if norm_mode is not None else str(cfg.get("mode", "ch340")).strip().lower()
+    if effective_mode not in ("ch340", "tcp"):
+        raise ValueError(
+            f"Invalid config.toml mode {effective_mode!r} (expected 'ch340' or 'tcp')."
+        )
+    if effective_mode == "ch340":
+        return None
+
+    tcp_cfg = cfg.get("tcp") if isinstance(cfg.get("tcp"), dict) else {}
+    host = tcp_cfg.get("host")
+    if not host:
+        raise ValueError(
+            "No [tcp].host configured in config.toml. Add it or pass --tcp HOST[:PORT]."
+        )
+    tcp_port = int(tcp_cfg.get("port", DEFAULT_TCP_PORT))
+    return f"{host}:{tcp_port}"
 
 
 class ProtocolError(RuntimeError):
@@ -224,21 +285,105 @@ def estimate_http_timeout_s(payload: dict[str, Any]) -> float:
     return max(15.0, total_s)
 
 
-class SerialBridge:
-    """Thread-safe wrapper around the CH340E serial port."""
+def parse_tcp_target(spec: str, default_port: int = DEFAULT_TCP_PORT) -> tuple[str, int]:
+    """Parse HOST or HOST:PORT for the optional ESP8266 raw TCP bridge."""
+    cleaned = spec.strip()
+    if cleaned.startswith("tcp://"):
+        cleaned = cleaned[6:]
+    if not cleaned:
+        raise ValueError("TCP target cannot be empty.")
+    if ":" in cleaned:
+        host, port_str = cleaned.rsplit(":", 1)
+        if not host:
+            raise ValueError(f"Invalid TCP target: {spec!r}")
+        try:
+            port = int(port_str)
+        except ValueError as exc:
+            raise ValueError(f"Invalid TCP port in {spec!r}") from exc
+        if not 1 <= port <= 65535:
+            raise ValueError(f"TCP port out of range in {spec!r}")
+        return host, port
+    return cleaned, default_port
 
-    def __init__(self, port: str, baud: int = BAUD_RATE) -> None:
+
+class _SocketStream:
+    """Minimal serial-compatible wrapper over a TCP socket for send_raw_line()."""
+
+    def __init__(self, host: str, port: int, timeout_s: float = 0.2) -> None:
+        try:
+            sock = socket.create_connection((host, port), timeout=3.0)
+        except OSError as exc:
+            raise ProtocolError(f"Could not connect to TCP bridge {host}:{port}: {exc}") from exc
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(timeout_s)
+        self._sock = sock
+        self._buf = bytearray()
+
+    def write(self, data: bytes) -> int:
+        self._sock.sendall(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def readline(self) -> bytes:
+        nl = self._buf.find(b"\n")
+        if nl != -1:
+            line = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            return line
+        try:
+            chunk = self._sock.recv(256)
+        except socket.timeout:
+            return b""
+        if not chunk:
+            if self._buf:
+                line = bytes(self._buf)
+                self._buf.clear()
+                return line
+            return b""
+        self._buf.extend(chunk)
+        nl = self._buf.find(b"\n")
+        if nl != -1:
+            line = bytes(self._buf[: nl + 1])
+            del self._buf[: nl + 1]
+            return line
+        return b""
+
+    def close(self) -> None:
+        self._sock.close()
+
+
+class SerialBridge:
+    """Thread-safe wrapper around the CH340E serial port or optional TCP bridge."""
+
+    def __init__(
+        self,
+        port: str,
+        baud: int = BAUD_RATE,
+        *,
+        _stream: Any | None = None,
+    ) -> None:
         self.port = port
         self._lock = threading.Lock()
-        try:
-            self._ser = serial.Serial(port, baud, timeout=0.5)
-        except serial.SerialException as exc:
-            raise ProtocolError(
-                f"Could not open serial port {port}: {exc} "
-                "(is hid-bridge or another serial monitor already using it?)"
-            ) from exc
-        self._ser.reset_input_buffer()
+        if _stream is not None:
+            self._ser = _stream
+        else:
+            try:
+                self._ser = serial.Serial(port, baud, timeout=0.5)
+            except serial.SerialException as exc:
+                raise ProtocolError(
+                    f"Could not open serial port {port}: {exc} "
+                    "(is hid-bridge or another serial monitor already using it?)"
+                ) from exc
+            self._ser.reset_input_buffer()
         self._char_delay_ms = DEFAULT_CHAR_DELAY_MS
+
+    @classmethod
+    def from_tcp(cls, target: str) -> SerialBridge:
+        host, port = parse_tcp_target(target)
+        stream = _SocketStream(host, port)
+        return cls(f"tcp://{host}:{port}", _stream=stream)
 
     def send_raw(
         self,
